@@ -1,4 +1,3 @@
-
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
@@ -7,6 +6,7 @@ const { Resend } = require('resend');
 const { createClient } = require('@supabase/supabase-js');
 const OpenAI = require('openai');
 const pdfParse = require('pdf-parse');
+const mammoth = require('mammoth'); // ADDED FOR WORD DOCUMENTS
 const PDFDocument = require('pdfkit');
 const { Readable } = require('stream');
 
@@ -62,56 +62,54 @@ const callDeepSeek = async (systemPrompt, userPrompt) => {
 };
 
 // ==========================================
-// --- ONUS PROBANDI: HARVEY OS UPGRADE ---
+// --- ONUS PROBANDI ROUTES ---
 // ==========================================
 
-// 1. THE VAULT (Save Documents to a Space)
-app.post('/api/vault/upload', upload.single('document'), async (req, res) => {
+// 1. EMAIL ROUTE
+app.post('/api/send-email', async (req, res) => {
     try {
-        if (!supabase) return res.status(500).json({ error: 'Database not configured.' });
-        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
-        
-        const { matter_id } = req.body; // Tie the document to a Space
-        const textContent = req.file.buffer.toString('utf-8'); // Assuming text for now
-        
-        const { data, error } = await supabase.from('matter_documents').insert([{
-            matter_id: matter_id || 'GENERAL',
-            filename: req.file.originalname,
-            content: textContent,
-            created_at: new Date()
-        }]);
-        
-        if (error) throw error;
-        res.status(200).json({ status: 'success', message: 'Document added to Space', id: data[0].id });
-    } catch (error) {
-        res.status(500).json({ error: 'Failed to upload to Vault', details: error.message });
-    }
-});
-
-// 2. MEMORY LAYER (Save Firm Style Guide)
-app.post('/api/memory/style', async (req, res) => {
-    try {
-        if (!supabase) return res.status(500).json({ error: 'Database not configured.' });
-        const { user_id, style_prompt } = req.body;
-        
-        const { error } = await supabase.from('user_preferences').upsert({ 
-            user_id: user_id || 'default_user', 
-            style_prompt: style_prompt 
+        const { to, subject, text } = req.body;
+        await resend.emails.send({
+            from: 'Onus Probandi <notifications@onusprobandi.guru>',
+            to: [to], subject: subject, text: text,
         });
-        
-        if (error) throw error;
-        res.status(200).json({ status: 'success', message: 'Firm Memory saved successfully.' });
+        res.status(200).json({ status: 'success', message: 'Email sent' });
     } catch (error) {
-        res.status(500).json({ error: 'Failed to save memory', details: error.message });
+        console.error("Email Error:", error);
+        res.status(500).json({ error: 'Failed to send email', details: error.message });
     }
 });
 
-// 3. DRAFT DOCUMENT (With Memory & Spaces Integration)
+// 2. VOICE TO PDF ROUTE
+app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
+    try {
+        if (!req.file) return res.status(400).json({ error: 'No audio file uploaded' });
+        const audioStream = Readable.from(req.file.buffer);
+        audioStream.path = req.file.originalname || 'audio.webm'; 
+
+        const transcription = await openai.audio.transcriptions.create({
+            file: audioStream, model: "whisper-1", response_format: "json",
+        });
+
+        const doc = new PDFDocument();
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'attachment; filename="onus-probandi-document.pdf"');
+        doc.pipe(res);
+        doc.font('Times-Roman').fontSize(18).text('Onus Probandi - Voice to PDF', { align: 'center' });
+        doc.moveDown();
+        doc.font('Times-Roman').fontSize(12).text(transcription.text, { align: 'left', lineGap: 5 });
+        doc.end();
+    } catch (error) {
+        console.error("Audio Error:", error);
+        if (!res.headersSent) res.status(500).json({ error: 'Failed to process audio', details: error.message });
+    }
+});
+
+// 3. DRAFT DOCUMENT (HARVEY UPGRADE: MEMORY & SPACES)
 app.post('/api/draft-document', async (req, res) => {
     try {
         const { matter, firm_voice, instructions, styleGuide, matter_id } = req.body;
         
-        // Fetch Memory from database if styleGuide wasn't passed directly
         let finalStyleGuide = styleGuide;
         if (!finalStyleGuide && supabase) {
             const { data: mem } = await supabase.from('user_preferences').select('style_prompt').eq('user_id', 'default_user').single();
@@ -126,7 +124,6 @@ app.post('/api/draft-document', async (req, res) => {
         
         const draft = await callDeepSeek(systemPrompt, userPrompt);
         
-        // Save the generated draft to the Space (Matter)
         if (supabase && matter_id) {
             await supabase.from('matter_documents').insert([{
                 matter_id: matter_id,
@@ -138,6 +135,7 @@ app.post('/api/draft-document', async (req, res) => {
 
         res.status(200).json({ status: 'success', draft: draft });
     } catch (error) {
+        console.error("Draft Error:", error);
         res.status(500).json({ error: 'Failed to generate draft', details: error.message });
     }
 });
@@ -146,18 +144,12 @@ app.post('/api/draft-document', async (req, res) => {
 app.post('/api/deep-research', async (req, res) => {
     try {
         if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured.' });
-        const { query, matter_id } = req.body; // Allow searching specifically within a Space
-        
+        const { query } = req.body;
         const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: query });
-        
-        // Note: You will need to create a match_documents function in Supabase for this
         const { data: documents, error } = await supabase.rpc('match_documents', {
-            query_embedding: embeddingResponse.data[0].embedding, 
-            match_threshold: 0.5, 
-            match_count: 5,
+            query_embedding: embeddingResponse.data[0].embedding, match_threshold: 0.5, match_count: 5,
         });
         if (error) throw error;
-        
         let contextText = documents.map(doc => doc.content).join('\n\n---\n\n') || "No specific SA case law found.";
         
         const systemPrompt = `Answer ONLY using this context: \n\n${contextText}`;
@@ -165,28 +157,12 @@ app.post('/api/deep-research', async (req, res) => {
         
         res.status(200).json({ status: 'success', answer: answer, sources_used: documents.map(d => d.metadata) });
     } catch (error) {
+        console.error("Research Error:", error);
         res.status(500).json({ error: 'Failed to process deep research', details: error.message });
     }
 });
 
-// 5. VERITY AUDIT (Citation Verification)
-app.post('/api/verify-citation', async (req, res) => {
-    try {
-        if (!supabase) return res.status(500).json({ error: 'Database not configured.' });
-        const { citation } = req.body;
-        
-        const { data: cases } = await supabase.from('legal_documents').select('*').ilike('metadata->>citation', `%${citation}%`).limit(1);
-        
-        if (!cases || cases.length === 0) return res.status(200).json({ status: 'flagged', reason: 'Citation not found in verified database.' });
-        if (cases[0].metadata?.status === 'overruled') return res.status(200).json({ status: 'flagged', reason: 'Case is overruled.' });
-        
-        res.status(200).json({ status: 'verified', reason: 'Citation exists and is good law.', case_name: cases[0].metadata?.case_name });
-    } catch (error) {
-        res.status(500).json({ error: 'Failed to audit citation', details: error.message });
-    }
-});
-
-// 6. AGENT INTAKE & TABULAR REVIEW (Harvey Agent Library)
+// 5. AGENT INTAKE (Harvey Agent Library)
 app.post('/api/agent-intake', async (req, res) => {
     try {
         const { request_text } = req.body;
@@ -198,7 +174,51 @@ app.post('/api/agent-intake', async (req, res) => {
         
         res.status(200).json({ status: 'success', intake_result: JSON.parse(cleanJson) });
     } catch (error) {
+        console.error("Intake Error:", error);
         res.status(500).json({ error: 'Failed to process intake', details: error.message });
+    }
+});
+
+// 6. THE VAULT (Save Documents to a Space)
+app.post('/api/vault/upload', upload.single('document'), async (req, res) => {
+    try {
+        if (!supabase) return res.status(500).json({ error: 'Database not configured.' });
+        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
+        
+        const { matter_id } = req.body; 
+        const textContent = req.file.buffer.toString('utf-8'); 
+        
+        const { data, error } = await supabase.from('matter_documents').insert([{
+            matter_id: matter_id || 'GENERAL',
+            filename: req.file.originalname,
+            content: textContent,
+            created_at: new Date()
+        }]);
+        
+        if (error) throw error;
+        res.status(200).json({ status: 'success', message: 'Document added to Space', id: data[0].id });
+    } catch (error) {
+        console.error("Vault Error:", error);
+        res.status(500).json({ error: 'Failed to upload to Vault', details: error.message });
+    }
+});
+
+// 7. MEMORY LAYER (Save Firm Style Guide)
+app.post('/api/memory/style', async (req, res) => {
+    try {
+        if (!supabase) return res.status(500).json({ error: 'Database not configured.' });
+        const { user_id, style_prompt } = req.body;
+        
+        const { error } = await supabase.from('user_preferences').upsert({ 
+            user_id: user_id || 'default_user', 
+            style_prompt: style_prompt 
+        });
+        
+        if (error) throw error;
+        res.status(200).json({ status: 'success', message: 'Firm Memory saved successfully.' });
+    } catch (error) {
+        console.error("Memory Error:", error);
+        res.status(500).json({ error: 'Failed to save memory', details: error.message });
     }
 });
 
@@ -206,18 +226,32 @@ app.post('/api/agent-intake', async (req, res) => {
 // --- LUDUS ROUTES ---
 // ==========================================
 
-// 7. LUDUS UPLOAD ROUTE
+// 8. LUDUS UPLOAD ROUTE (Supports PDF and DOCX)
 app.post('/api/upload', upload.single('document'), async (req, res) => {
     try {
         if (!req.file) return res.status(400).json({ error: "No file uploaded." });
-        const pdfData = await pdfParse(req.file.buffer);
-        res.json({ success: true, message: "Document parsed", text: pdfData.text.substring(0, 5000) });
+        
+        let extractedText = "";
+        const fileExtension = req.file.originalname.split('.').pop().toLowerCase();
+
+        if (fileExtension === 'pdf') {
+            const pdfData = await pdfParse(req.file.buffer);
+            extractedText = pdfData.text;
+        } else if (fileExtension === 'docx' || fileExtension === 'doc') {
+            const docxData = await mammoth.extractRawText({ buffer: req.file.buffer });
+            extractedText = docxData.value;
+        } else {
+            return res.status(400).json({ error: "Unsupported file type. Please upload a PDF or Word document." });
+        }
+
+        res.json({ success: true, message: "Document parsed", text: extractedText.substring(0, 10000) });
     } catch (error) {
+        console.error("Ludus Upload Error:", error);
         res.status(500).json({ error: "Failed to parse document.", details: error.message });
     }
 });
 
-// 8. THE UNIVERSAL SIMULATION ENGINE (For 100+ Professions)
+// 9. THE UNIVERSAL SIMULATION ENGINE (For 100+ Professions)
 app.post('/api/simulation/argue', async (req, res) => {
     try {
         const { profession, argument, caseContext } = req.body;
@@ -258,9 +292,11 @@ app.post('/api/simulation/argue', async (req, res) => {
     }
 });
 
+// ==========================================
 // --- HEALTH CHECK & START ---
+// ==========================================
 app.get('/', (req, res) => {
-    res.status(200).json({ status: 'success', message: 'Onus & Ludus OS is LIVE!' });
+    res.status(200).json({ status: 'success', message: 'Onus & Ludus OS (Harvey & Universal Engine) is LIVE!' });
 });
 
 app.listen(port, '0.0.0.0', () => {
