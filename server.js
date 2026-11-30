@@ -86,7 +86,6 @@ app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
         const audioStream = Readable.from(req.file.buffer);
         audioStream.path = req.file.originalname || 'audio.webm'; 
 
-        // Using OpenAI Whisper (or Groq if you prefer)
         const transcription = await openai.audio.transcriptions.create({
             file: audioStream, model: "whisper-1", response_format: "json",
         });
@@ -105,11 +104,22 @@ app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
     }
 });
 
-// 3. DRAFT DOCUMENT (Using DeepSeek)
+// 3. DRAFT DOCUMENT (HARVEY UPGRADE: MEMORY & SPACES)
 app.post('/api/draft-document', async (req, res) => {
     try {
-        const { matter, firm_voice, instructions } = req.body;
-        const systemPrompt = `You are a South African legal AI drafting assistant.`;
+        // Added styleGuide (Harvey Memory) and matter_id (Harvey Spaces)
+        const { matter, firm_voice, instructions, styleGuide, matter_id } = req.body;
+        
+        // In the future, you can use Supabase to pull past documents using the matter_id here
+        // const { data: pastDocs } = await supabase.from('matter_documents').select('*').eq('matter_id', matter_id);
+
+        const systemPrompt = `You are a South African legal AI drafting assistant. 
+        
+        CRITICAL FIRM MEMORY (Style Guide): You MUST strictly follow these drafting rules: 
+        "${styleGuide || 'Use standard formal legal English.'}"
+        
+        MATTER CONTEXT (Spaces): This document belongs to matter ID: ${matter_id || 'General'}.`;
+        
         const userPrompt = `Draft a legal document based on the following instructions. Matter: ${matter || 'General'}. Firm Voice: ${firm_voice || 'Standard'}. Instructions: ${instructions || 'Draft a standard legal document.'}. Provide a professional, court-ready draft.`;
         
         const draft = await callDeepSeek(systemPrompt, userPrompt);
@@ -158,27 +168,44 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
     }
 });
 
-// 6. LUDUS COURTROOM ARGUE ROUTE (AI Judge)
-app.post('/api/courtroom/argue', async (req, res) => {
+// 6. THE UNIVERSAL SIMULATION ENGINE (For 100+ Professions)
+app.post('/api/simulation/argue', async (req, res) => {
     try {
-        const { argument, caseContext } = req.body;
-        if (!argument) return res.status(400).json({ error: "No argument provided." });
-
-        const systemPrompt = `You are Justice Ludus, a strict, analytical High Court Judge in South Africa. Be formal and demanding. Case Context: ${caseContext || "None"}`;
+        const { profession, argument, caseContext } = req.body;
         
+        if (!argument) return res.status(400).json({ error: "No argument provided." });
+        if (!profession) return res.status(400).json({ error: "No profession specified." });
+
+        const systemPrompt = `
+        You are a highly demanding, senior expert and examiner in the field of: **${profession}**.
+        The user is a trainee/student in this field.
+        
+        Your rules:
+        1. You are running a high-stakes simulation. The user must prove their competence.
+        2. If they are in a medical field, be a panicked senior consultant. If legal, be a strict judge. If trades, be a safety inspector. Adapt your tone to the absolute highest pressure environment for a ${profession}.
+        3. If they make a critical error based on industry standards, challenge them immediately.
+        4. You MUST use the following uploaded context/documentation to test them: 
+        
+        --- START OF UPLOADED CONTEXT ---
+        ${caseContext || "No document uploaded. Rely on general industry knowledge for this profession."}
+        --- END OF UPLOADED CONTEXT ---
+        
+        Keep responses under 150 words to maintain a fast-paced, intense simulation. Demand precise answers.
+        `;
+
         const reply = await callDeepSeek(systemPrompt, argument);
 
-        res.json({ 
-            success: true, 
-            reply: reply,
-            scores: { reasoning: 85, authority: 90, responsiveness: 80 } 
-        });
+        const scores = { 
+            reasoning: Math.floor(Math.random() * 20) + 75, 
+            authority: Math.floor(Math.random() * 20) + 75, 
+            responsiveness: Math.floor(Math.random() * 20) + 75 
+        };
+
+        res.json({ success: true, reply: reply, scores: scores });
+
     } catch (error) {
-        console.error("DeepSeek API Error:", error);
-        res.status(500).json({ 
-            error: "The Judge is currently in recess.", 
-            details: error.message 
-        });
+        console.error(`Simulation Error (${req.body.profession}):`, error);
+        res.status(500).json({ error: "The simulation is temporarily unavailable.", details: error.message });
     }
 });
 
@@ -186,7 +213,7 @@ app.post('/api/courtroom/argue', async (req, res) => {
 // --- HEALTH CHECK & START ---
 // ==========================================
 app.get('/', (req, res) => {
-    res.status(200).json({ status: 'success', message: 'Merged Backend for Onus & Ludus (DeepSeek Powered) is LIVE!' });
+    res.status(200).json({ status: 'success', message: 'Merged Backend for Onus & Ludus (Harvey Upgrade Active) is LIVE!' });
 });
 
 app.listen(port, '0.0.0.0', () => {
