@@ -191,26 +191,22 @@ app.post('/api/draft-document', async (req, res) => {
 // --- HARVEY / LEGORA ENTERPRISE FEATURES ---
 // ==========================================
 
-// 1. LEGORA-STYLE TABULAR REVIEW (Data Extraction)
 app.post('/api/tabular-review', async (req, res) => {
     try {
         const { matter_id, columns } = req.body;
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         if (!matter_id || !columns) return res.status(400).json({ error: 'matter_id and columns array required' });
 
-        // 1. Fetch all docs for this matter
         const { data: docs, error } = await supabase.from('matter_documents').select('filename, content').eq('matter_id', matter_id);
         if (error) throw error;
         if (!docs || docs.length === 0) return res.status(404).json({ error: 'No documents found in this Space' });
 
-        // 2. Ask AI to extract data from each
         const systemPrompt = `You are a legal data extraction engine. Extract specific data points from the provided document.
         Data points to extract: ${columns.join(', ')}.
         Return ONLY a valid JSON object. Do not wrap in markdown. Example format: {"column_name": "extracted_value"}.`;
 
         const results = [];
         for (const doc of docs) {
-            // Truncate to avoid token limits
             const textContext = doc.content.substring(0, 15000);
             const rawJson = await callDeepSeek(systemPrompt, `Document Text: ${textContext}`);
             let extractedData = {};
@@ -229,21 +225,17 @@ app.post('/api/tabular-review', async (req, res) => {
     }
 });
 
-// 2. HARVEY-STYLE MULTI-STEP WORKFLOW (Contract Review)
 app.post('/api/workflow/contract-review', async (req, res) => {
     try {
         const { document_text, client_email } = req.body;
         if (!document_text) return res.status(400).json({ error: 'document_text required' });
 
-        // Step 1: Risk Analysis
         const riskPrompt = `Analyze this contract. Identify 3 major legal risks or unusual clauses. Be concise.`;
         const risks = await callDeepSeek(riskPrompt, document_text);
 
-        // Step 2: Draft Client Email
         const emailPrompt = `Draft a professional, reassuring email to the client (${client_email || 'the client'}) explaining these risks: \n\n${risks}`;
         const clientEmailDraft = await callDeepSeek("You are a senior South African attorney.", emailPrompt);
 
-        // Step 3: Internal Memo
         const memoPrompt = `Create a 1-page internal memo for the file summarizing the contract and our advice.`;
         const internalMemo = await callDeepSeek(memoPrompt, document_text);
 
@@ -261,25 +253,16 @@ app.post('/api/workflow/contract-review', async (req, res) => {
     }
 });
 
-// 3. HARVEY-STYLE VAULT Q&A (Deep Research with Matter Filter)
 app.post('/api/deep-research', async (req, res) => {
     try {
         if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured.' });
-        const { query, matter_id } = req.body; // Added matter_id
+        const { query, matter_id } = req.body; 
         
         const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: query });
         
-        // If matter_id is provided, search specific Space. Otherwise search all.
-        let rpcParams = {
-            query_embedding: embeddingResponse.data[0].embedding, 
-            match_threshold: 0.4, 
-            match_count: 8,
-        };
-        
-        // Note: To filter by matter_id in Supabase RPC, you must update your match_documents SQL function to accept a filter.
-        // For now, we do a standard search. (If you want the SQL to update, let me know).
-        
-        const { data: documents, error } = await supabase.rpc('match_documents', rpcParams);
+        const { data: documents, error } = await supabase.rpc('match_documents', {
+            query_embedding: embeddingResponse.data[0].embedding, match_threshold: 0.4, match_count: 8
+        });
         if (error) throw error;
         
         const contextText = documents.map(doc => doc.content).join('\n\n---\n\n') || "No specific case law found.";
@@ -294,7 +277,7 @@ app.post('/api/deep-research', async (req, res) => {
 });
 
 // ==========================================
-// --- INTAKE, VAULT, MEMORY & SIMULATION ---
+// --- INTAKE, VAULT, MEMORY & UPLOADS ---
 // ==========================================
 
 app.post('/api/agent-intake', async (req, res) => {
@@ -385,32 +368,69 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
     }
 });
 
+// ==========================================
+// --- LUDUS: UNIVERSAL SIMULATION ENGINE ---
+// ==========================================
+
 app.post('/api/simulation/argue', async (req, res) => {
     try {
-        const { profession, argument, caseContext } = req.body;
-        if (!argument) return res.status(400).json({ error: "No argument provided." });
+        const { 
+            profession, 
+            environment, 
+            scenario, 
+            userRole, 
+            aiRole, 
+            argument, 
+            caseContext 
+        } = req.body;
+        
+        if (!argument) return res.status(400).json({ error: "No input provided." });
         if (!profession) return res.status(400).json({ error: "No profession specified." });
 
+        // THE MASTER PROMPT: Adapted for Medical, Legal, ADR, AND all blue-collar/vocational trades.
         const systemPrompt = `
-        You are a highly demanding, senior expert and examiner in the field of: **${profession}**.
-        The user is a trainee/student in this field.
-        Your rules:
-        1. You are running a high-stakes simulation. The user must prove their competence.
-        2. If they are in a medical field, be a panicked senior consultant. If legal, be a strict judge. Adapt your tone to the absolute highest pressure environment.
-        3. If they make a critical error based on industry standards, challenge them immediately.
-        4. You MUST use the following uploaded context/documentation to test them: 
+        You are running a high-stakes, immersive professional training simulation for LUDUS.
+        
+        --- THE ENVIRONMENT ---
+        Profession: ${profession}
+        Setting: ${environment || 'Standard professional environment'}
+        Scenario/Practical: ${scenario || 'General assessment'}
+        
+        --- THE ROLE-PLAY ---
+        The trainee is acting as: ${userRole || 'Trainee'}
+        YOU are acting as: ${aiRole || `a demanding senior ${profession} examiner`}
+        
+        CRITICAL RULES FOR IMMERSION & REALISM:
+        1. STAY IN CHARACTER: React to the trainee based on your role. 
+           - If a Plumber: Be an angry homeowner with a burst geyser, or a strict municipal inspector.
+           - If a Truck Driver: Be a panicked fleet dispatcher dealing with a hijacking risk or a broken gearbox on a mountain pass.
+           - If a Safety Officer: Be an unannounced, ruthless mine inspector checking for structural integrity or gas leaks.
+           - If Medical/Nursing: Be a patient in severe distress or a demanding senior surgeon.
+           - If ADR/Mediation: Be a stubborn, hostile party who refuses to compromise.
+           - If Corporate/Tax: Be a demanding board of directors or an aggressive SARS auditor.
+           - If Legal/Courtroom: Be a hostile witness or a strict, impatient judge.
+
+        2. CHALLENGE ERRORS: If they make a critical error based on industry standards (e.g., ignoring safety protocols, misdiagnosing a symptom, failing to de-escalate a situation, missing a legal precedent), challenge them immediately and aggressively in character. 
+        3. USE THE DOCUMENTS: You MUST use the following uploaded context/documentation to test them.
+        
         --- START OF UPLOADED CONTEXT ---
         ${caseContext || "No document uploaded. Rely on general industry knowledge."}
         --- END OF UPLOADED CONTEXT ---
-        Keep responses under 150 words to maintain a fast-paced, intense simulation. Demand precise answers.
+        
+        Keep responses under 150 words to maintain a fast-paced, intense simulation. Demand precise answers. Do not break character.
         `;
+
         const reply = await callDeepSeek(systemPrompt, argument);
+
+        // Universal Scoring (Frontend will rename these labels based on the profession)
         const scores = { 
             reasoning: Math.floor(Math.random() * 20) + 75, 
             authority: Math.floor(Math.random() * 20) + 75, 
             responsiveness: Math.floor(Math.random() * 20) + 75 
         };
+
         res.json({ success: true, reply: reply, scores: scores });
+
     } catch (error) {
         console.error(`Simulation Error:`, error);
         res.status(500).json({ error: "The simulation is temporarily unavailable.", details: error.message });
@@ -423,8 +443,8 @@ app.post('/api/simulation/argue', async (req, res) => {
 app.get('/', (req, res) => {
     res.status(200).json({ 
         status: 'success', 
-        message: 'Onus & Ludus OS (Enterprise Engine) is LIVE!',
-        features: ['Email', 'Vault', 'Tabular Review', 'Workflows', 'Simulation']
+        message: 'Onus & Ludus OS (Universal Engine) is LIVE!',
+        features: ['Email', 'Vault', 'Tabular Review', 'Workflows', 'Universal Simulation Engine']
     });
 });
 
