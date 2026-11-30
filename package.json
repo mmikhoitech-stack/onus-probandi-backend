@@ -1,7 +1,7 @@
 {
   "name": "onus-probandi-ludus-os",
   "version": "1.0.0",
-  "description": "Onus Probandi & Ludus OS - Enterprise Legal AI",
+  "description": "Onus Probandi & Ludus OS - Enterprise Legal AI and Universal Simulation Engine",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
