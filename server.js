@@ -20,8 +20,8 @@ app.use(cors({
         "https://ludus.guru",
         "https://onusprobandi.guru",
         "https://www.onusprobandi.guru",
-        "https://creditrehab.guru",       // <-- CreditRehab Frontend
-        "https://www.creditrehab.guru",   // <-- CreditRehab Frontend
+        "https://creditrehab.guru",
+        "https://www.creditrehab.guru",
         "http://localhost:3000",
         "http://localhost:5173"
     ],
@@ -65,6 +65,22 @@ const callDeepSeek = async (systemPrompt, userPrompt) => {
         throw error;
     }
 };
+
+// --- HELPER: SAVE TO DATABASE ---
+async function saveToDatabase(suite, inputData, letter) {
+    if (!supabase) return;
+    try {
+        await supabase.from('creditrehab_matters').insert([{
+            suite: suite,
+            input_data: inputData,
+            generated_letter: letter,
+            status: 'draft'
+        }]);
+        console.log(`Saved ${suite} to database.`);
+    } catch (err) {
+        console.error("DB Save Error:", err);
+    }
+}
 
 // =========================================================================
 // EXISTING ROUTES (ONUS PROBANDI / LUDUS)
@@ -197,7 +213,7 @@ app.post('/api/dispute/draft', async (req, res) => {
             case 'pensions': return await handlePensions(req, res, userData);
             case 'labour': return await handleLabour(req, res, userData);
             
-            // The Two Separate Debt Engines (STRICT SEPARATION)
+            // The Two Separate Debt Engines
             case 'credit-restoration': return await handleRehabilitation(req, res, userData);
             case 'rehab-debt-review': return await handleDebtReviewExit(req, res, userData);
             
@@ -239,6 +255,7 @@ async function handleCreditBureau(req, res, data) {
     const { full_name, id_number, account_number, error_description } = data;
     const systemPrompt = `GOVERNING LAW: NCA Section 72(3). FORUM: NFO Credit Division. TASK: Draft a formal Section 72(3) Dispute Letter. Bureau has 20 business days. DO NOT cite POPIA or CPA.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nAccount: ${account_number}\nError: ${error_description}`);
+    await saveToDatabase('credit-bureau', data, letter);
     res.json({ status: 'success', suite: 'credit-bureau', letter });
 }
 
@@ -247,6 +264,7 @@ async function handleCreditOmbud(req, res, data) {
     const { full_name, id_number, provider_name, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: NCA / FSOS framework. FORUM: NFO Credit Division (Non-Bank). TASK: Draft a formal complaint against a non-bank credit provider.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nProvider: ${provider_name}\nDetails: ${dispute_details}`);
+    await saveToDatabase('credit-ombud', data, letter);
     res.json({ status: 'success', suite: 'credit-ombud', letter });
 }
 
@@ -255,6 +273,7 @@ async function handleNCR(req, res, data) {
     const { full_name, id_number, provider_name, contravention_details } = data;
     const systemPrompt = `GOVERNING LAW: NCA Section 136. FORUM: National Credit Regulator. TASK: Draft a formal complaint regarding systemic NCA contraventions.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nProvider: ${provider_name}\nDetails: ${contravention_details}`);
+    await saveToDatabase('ncr', data, letter);
     res.json({ status: 'success', suite: 'ncr', letter });
 }
 
@@ -263,6 +282,7 @@ async function handleNCT(req, res, data) {
     const { full_name, id_number, ncr_ref, matter_details } = data;
     const systemPrompt = `GOVERNING LAW: NCA/CPA. FORUM: National Consumer Tribunal. TASK: Draft an application for leave to refer a matter directly. Must reference NCR non-referral.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nNCR Ref: ${ncr_ref}\nDetails: ${matter_details}`);
+    await saveToDatabase('nct', data, letter);
     res.json({ status: 'success', suite: 'nct', letter });
 }
 
@@ -271,6 +291,7 @@ async function handlePOPIA(req, res, data) {
     const { full_name, id_number, data_controller, breach_details } = data;
     const systemPrompt = `GOVERNING LAW: POPIA. FORUM: Information Regulator. TASK: Draft a formal data privacy complaint. DO NOT mention blacklisting removal (that is NCA).`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nController: ${data_controller}\nDetails: ${breach_details}`);
+    await saveToDatabase('popia', data, letter);
     res.json({ status: 'success', suite: 'popia', letter });
 }
 
@@ -279,6 +300,7 @@ async function handleSpecialised(req, res, data) {
     const { full_name, opposing_party, claim_amount, legal_basis } = data;
     const systemPrompt = `GOVERNING LAW: Case-specific common law/statute. FORUM: High Court. TASK: Draft a formal Letter of Demand before summons.`;
     const letter = await callDeepSeek(systemPrompt, `Claimant: ${full_name}\nOpponent: ${opposing_party}\nAmount: ${claim_amount}\nBasis: ${legal_basis}`);
+    await saveToDatabase('specialised', data, letter);
     res.json({ status: 'success', suite: 'specialised', letter });
 }
 
@@ -287,6 +309,7 @@ async function handleCommunityEdu(req, res, data) {
     const { full_name, topic } = data;
     const systemPrompt = `TASK: Generate consumer rights educational material. DO NOT generate legal complaints or letters.`;
     const guide = await callDeepSeek(systemPrompt, `Consumer: ${full_name}\nTopic: ${topic}`);
+    await saveToDatabase('community-edu', data, guide);
     res.json({ status: 'success', suite: 'community-edu', letter: guide });
 }
 
@@ -295,6 +318,7 @@ async function handlePensions(req, res, data) {
     const { full_name, id_number, fund_name, complaint_details } = data;
     const systemPrompt = `GOVERNING LAW: Pension Funds Act. FORUM: Pension Funds Adjudicator (OPFA). TASK: Draft a complaint to the OPFA. Must state a prior complaint was lodged with the fund.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nFund: ${fund_name}\nDetails: ${complaint_details}`);
+    await saveToDatabase('pensions', data, letter);
     res.json({ status: 'success', suite: 'pensions', letter });
 }
 
@@ -303,6 +327,7 @@ async function handleLabour(req, res, data) {
     const { full_name, id_number, employer_name, dismissal_date, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: LRA. FORUM: CCMA. TASK: Draft a referral using Form LRA 7.11. 30-day deadline applies.`;
     const letter = await callDeepSeek(systemPrompt, `Employee: ${full_name} (ID: ${id_number})\nEmployer: ${employer_name}\nDate: ${dismissal_date}\nDetails: ${dispute_details}`);
+    await saveToDatabase('labour', data, letter);
     res.json({ status: 'success', suite: 'labour', letter });
 }
 
@@ -311,6 +336,7 @@ async function handleRehabilitation(req, res, data) {
     const { full_name, id_number, expired_listings } = data;
     const systemPrompt = `GOVERNING LAW: NCA Regulation 17 (Retention) & Section 71A (Judgment removal). FORUM: Credit Bureaus. TASK: Draft a Data Expiry Enforcement Demand. STRICT RULE: DO NOT cite Section 71(5). DO NOT mention debt review. Enforce legal data expiry.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nExpired Listings: ${expired_listings}`);
+    await saveToDatabase('credit-restoration', data, letter);
     res.json({ status: 'success', suite: 'credit-restoration', letter });
 }
 
@@ -319,6 +345,7 @@ async function handleDebtReviewExit(req, res, data) {
     const { full_name, id_number, counsellor_name, months_in_review } = data;
     const systemPrompt = `GOVERNING LAW: NCA Section 71(5). FORUM: Debt Counsellor / NCR. TASK: Draft a demand for the issuance and filing of the Form 19 Clearance Certificate. STRICT RULE: DO NOT cite Regulation 17. DO NOT audit unrelated listings.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nCounsellor: ${counsellor_name}\nMonths in review: ${months_in_review}`);
+    await saveToDatabase('rehab-debt-review', data, letter);
     res.json({ status: 'success', suite: 'rehab-debt-review', letter });
 }
 
@@ -327,6 +354,7 @@ async function handleBanking(req, res, data) {
     const { full_name, id_number, bank_name, account_number, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: NCA / FSR Act. FORUM: NFO Banking Division. TASK: Draft a formal banking complaint. Must state the bank has been given a chance to resolve it internally.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nBank: ${bank_name}\nAccount: ${account_number}\nDetails: ${dispute_details}`);
+    await saveToDatabase('banking', data, letter);
     res.json({ status: 'success', suite: 'banking', letter });
 }
 
@@ -335,6 +363,7 @@ async function handleInsuranceLife(req, res, data) {
     const { full_name, id_number, insurer_name, policy_number, claim_details } = data;
     const systemPrompt = `GOVERNING LAW: Long-term Insurance Act. FORUM: NFO Life Division. TASK: Draft a formal insurance complaint regarding fairness and equity.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nInsurer: ${insurer_name}\nPolicy: ${policy_number}\nDetails: ${claim_details}`);
+    await saveToDatabase('insurance-life', data, letter);
     res.json({ status: 'success', suite: 'insurance-life', letter });
 }
 
@@ -343,6 +372,7 @@ async function handleInsuranceNonLife(req, res, data) {
     const { full_name, id_number, insurer_name, policy_number, claim_details } = data;
     const systemPrompt = `GOVERNING LAW: Short-term Insurance Act. FORUM: NFO Non-Life Division. TASK: Draft a formal insurance complaint regarding a claim rejection.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nInsurer: ${insurer_name}\nPolicy: ${policy_number}\nDetails: ${claim_details}`);
+    await saveToDatabase('insurance-non-life', data, letter);
     res.json({ status: 'success', suite: 'insurance-non-life', letter });
 }
 
@@ -351,6 +381,7 @@ async function handleFAIS(req, res, data) {
     const { full_name, id_number, provider_name, advisor_name, advice_details } = data;
     const systemPrompt = `GOVERNING LAW: FAIS Act. FORUM: FAIS Ombud. TASK: Draft a complaint regarding poor financial advice. Must state 6 weeks have passed since provider complaint.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nProvider: ${provider_name}\nAdvisor: ${advisor_name}\nDetails: ${advice_details}`);
+    await saveToDatabase('fais', data, letter);
     res.json({ status: 'success', suite: 'fais', letter });
 }
 
@@ -359,6 +390,7 @@ async function handleRentalHousing(req, res, data) {
     const { full_name, id_number, landlord_name, property_address, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: Rental Housing Act. FORUM: Provincial Rental Housing Tribunal. TASK: Draft a formal application to the Tribunal.`;
     const letter = await callDeepSeek(systemPrompt, `Tenant: ${full_name} (ID: ${id_number})\nLandlord: ${landlord_name}\nAddress: ${property_address}\nDetails: ${dispute_details}`);
+    await saveToDatabase('rental-housing', data, letter);
     res.json({ status: 'success', suite: 'rental-housing', letter });
 }
 
@@ -367,6 +399,7 @@ async function handleMedicalSchemes(req, res, data) {
     const { full_name, id_number, scheme_name, membership_number, claim_details } = data;
     const systemPrompt = `GOVERNING LAW: Medical Schemes Act. FORUM: Council for Medical Schemes. TASK: Draft a formal complaint to CMS. Must state internal dispute process was exhausted.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nScheme: ${scheme_name}\nMember No: ${membership_number}\nDetails: ${claim_details}`);
+    await saveToDatabase('medical-schemes', data, letter);
     res.json({ status: 'success', suite: 'medical-schemes', letter });
 }
 
@@ -375,6 +408,7 @@ async function handleCGSO(req, res, data) {
     const { full_name, id_number, supplier_name, goods_details } = data;
     const systemPrompt = `GOVERNING LAW: CPA / CGS Code. FORUM: CGSO. TASK: Draft a formal complaint regarding faulty goods/poor service. Must state 15 business days have passed since supplier complaint.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nSupplier: ${supplier_name}\nDetails: ${goods_details}`);
+    await saveToDatabase('cgso', data, letter);
     res.json({ status: 'success', suite: 'cgso', letter });
 }
 
@@ -383,6 +417,7 @@ async function handleMotorMIOSA(req, res, data) {
     const { full_name, id_number, dealer_name, vehicle_details, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: CPA / Automotive Code. FORUM: MIOSA. TASK: Draft an Assistance Request Form (ARF) for the Motor Industry Ombudsman.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nDealer: ${dealer_name}\nVehicle: ${vehicle_details}\nDetails: ${dispute_details}`);
+    await saveToDatabase('motor-miosa', data, letter);
     res.json({ status: 'success', suite: 'motor-miosa', letter });
 }
 
@@ -391,6 +426,7 @@ async function handleTelecomsICASA(req, res, data) {
     const { full_name, id_number, provider_name, ref_number, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: ECA / ICASA Act. FORUM: ICASA. TASK: Draft a formal complaint regarding telecoms billing/network. Must include provider reference number.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nProvider: ${provider_name}\nRef: ${ref_number}\nDetails: ${dispute_details}`);
+    await saveToDatabase('telecoms-icasa', data, letter);
     res.json({ status: 'success', suite: 'telecoms-icasa', letter });
 }
 
@@ -399,6 +435,7 @@ async function handleHomeBuilding(req, res, data) {
     const { full_name, id_number, builder_name, property_address, defect_details } = data;
     const systemPrompt = `GOVERNING LAW: Housing Consumers Protection Measures Act. FORUM: NHBRC. TASK: Draft a complaint regarding defective building work. Must state written notice was given to the builder.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nBuilder: ${builder_name}\nAddress: ${property_address}\nDetails: ${defect_details}`);
+    await saveToDatabase('home-building', data, letter);
     res.json({ status: 'success', suite: 'home-building', letter });
 }
 
@@ -407,6 +444,7 @@ async function handleCSOS(req, res, data) {
     const { full_name, id_number, scheme_name, unit_number, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: CSOS Act. FORUM: CSOS. TASK: Draft a formal complaint for a community scheme dispute. Must state internal scheme process was attempted.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nScheme: ${scheme_name}\nUnit: ${unit_number}\nDetails: ${dispute_details}`);
+    await saveToDatabase('csos', data, letter);
     res.json({ status: 'success', suite: 'csos', letter });
 }
 
@@ -415,6 +453,7 @@ async function handleTaxOmbud(req, res, data) {
     const { full_name, tax_number, sars_ref, dispute_details } = data;
     const systemPrompt = `GOVERNING LAW: Tax Administration Act. FORUM: Tax Ombud. TASK: Draft a complaint regarding SARS administrative failure. Must state SARS internal complaints (21+21 days) were exhausted.`;
     const letter = await callDeepSeek(systemPrompt, `Taxpayer: ${full_name} (Tax No: ${tax_number})\nSARS Ref: ${sars_ref}\nDetails: ${dispute_details}`);
+    await saveToDatabase('tax-ombud', data, letter);
     res.json({ status: 'success', suite: 'tax-ombud', letter });
 }
 
@@ -423,6 +462,7 @@ async function handleLegalServices(req, res, data) {
     const { full_name, id_number, attorney_name, firm_name, misconduct_details } = data;
     const systemPrompt = `GOVERNING LAW: Legal Practice Act. FORUM: Legal Services Ombud (OLSO). TASK: Draft a formal complaint against an attorney/advocate.`;
     const letter = await callDeepSeek(systemPrompt, `Consumer: ${full_name} (ID: ${id_number})\nAttorney: ${attorney_name}\nFirm: ${firm_name}\nDetails: ${misconduct_details}`);
+    await saveToDatabase('legal-services', data, letter);
     res.json({ status: 'success', suite: 'legal-services', letter });
 }
 
@@ -431,6 +471,7 @@ async function handleHealthStandards(req, res, data) {
     const { full_name, id_number, facility_name, incident_details } = data;
     const systemPrompt = `GOVERNING LAW: National Health Act. FORUM: Health Ombud. TASK: Draft a complaint regarding clinical standards/patient safety. Must state facility was complained to first.`;
     const letter = await callDeepSeek(systemPrompt, `Patient: ${full_name} (ID: ${id_number})\nFacility: ${facility_name}\nDetails: ${incident_details}`);
+    await saveToDatabase('health-standards', data, letter);
     res.json({ status: 'success', suite: 'health-standards', letter });
 }
 
