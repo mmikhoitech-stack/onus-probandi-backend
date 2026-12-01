@@ -1,7 +1,7 @@
 {
-  "name": "onus-probandi-ludus-os",
-  "version": "1.0.0",
-  "description": "Onus Probandi & Ludus OS - Enterprise Legal AI and Universal Simulation Engine",
+  "name": "multi-tenant-legal-ai-engine",
+  "version": "1.1.0",
+  "description": "Enterprise Legal AI Engine - Powering Onus Probandi, Ludus OS, and CreditRehab.guru",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
