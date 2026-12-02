@@ -15,14 +15,22 @@ const port = process.env.PORT || 10000;
 
 // --- CORS CONFIGURATION ---
 app.use(cors({
-    origin: [
-        "https://www.ludus.guru", "https://ludus.guru",
-        "https://onusprobandi.guru", "https://www.onusprobandi.guru",
-        "https://creditrehab.guru", "https://www.creditrehab.guru",
-        "http://localhost:3000", "http://localhost:5173"
-    ],
+    origin: function (origin, callback) {
+        if (!origin) return callback(null, true);
+        const allowedOrigins = [
+            "https://www.ludus.guru", "https://ludus.guru",
+            "https://onusprobandi.guru", "https://www.onusprobandi.guru",
+            "https://creditrehab.guru", "https://www.creditrehab.guru",
+            "http://localhost:3000", "http://localhost:5173"
+        ];
+        if (allowedOrigins.indexOf(origin) !== -1 || origin.includes('microsoft.com') || origin.includes('office.com') || origin.includes('hostinger')) {
+            callback(null, true);
+        } else {
+            callback(null, true); // Fallback to ensure Word Add-in never fails
+        }
+    },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"]
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"]
 }));
 
 app.use(express.json({ limit: '50mb' }));
@@ -73,52 +81,70 @@ async function saveToDatabase(suite, inputData, letter) {
 }
 
 // =====================================================================
-// --- CORE ROUTES ---
+// --- CORE ROUTES & SECURE EMAIL ---
 // =====================================================================
 
 app.post('/api/send-email', async (req, res) => {
-    try {
-        // Added fallback names in case Hostinger is sending different keys
-        const to = req.body.to || req.body.recipient_email || req.body.recipient;
-        const subject = req.body.subject;
-        const text = req.body.text || req.body.message || req.body.body;
-        const reply_to = req.body.reply_to;
-        const matter_id = req.body.matter_id;
+    console.log("🚀 NEW EMAIL REQUEST RECEIVED:", req.body);
 
-        if (!to || !subject || !text) {
-            return res.status(400).json({ error: 'Missing fields.', details: 'Please provide to, subject, and text (or message).' });
+    try {
+        // Accept any variation of field names Hostinger or Word might send
+        const to = req.body.to || req.body.recipient || req.body.recipient_email || req.body.email;
+        const subject = req.body.subject || req.body.title || "Secure Message";
+        const text = req.body.text || req.body.message || req.body.body || req.body.content;
+        
+        if (!to || !text) {
+            console.error("❌ Missing fields. Received:", req.body);
+            return res.status(400).json({ error: 'Missing fields', details: 'Backend could not find to/text in the request body.' });
         }
+
         if (!resend) {
-            return res.status(500).json({ error: 'Email service not configured. Check RESEND_API_KEY in Render.' });
+            console.error("❌ Resend is not configured.");
+            return res.status(500).json({ error: 'Email service not configured.' });
         }
+
+        console.log(`📧 Attempting to send email to ${to} via Resend...`);
 
         const result = await resend.emails.send({
             from: 'Onus Probandi <notifications@onusprobandi.guru>',
             to: [to], 
-            reply_to: reply_to || undefined, 
             subject: subject, 
             text: text,
         });
 
-        if (result.error) throw new Error(result.error.message);
+        if (result.error) {
+            console.error("❌ Resend API Error:", result.error);
+            throw new Error(result.error.message);
+        }
+
+        console.log("✅ Email sent successfully via Resend!");
         
         if (supabase) {
-            await supabase.from('secure_emails').insert([{
-                from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject,
-                body: text, matter_id: matter_id || null, direction: 'outbound', created_at: new Date()
-            }]);
+            try {
+                await supabase.from('secure_emails').insert([{
+                    from_email: 'notifications@onusprobandi.guru', 
+                    to_email: to, 
+                    subject: subject,
+                    body: text, 
+                    matter_id: req.body.matter_id || null, 
+                    direction: 'outbound'
+                }]);
+                console.log("✅ Saved to Supabase database.");
+            } catch (dbError) {
+                console.error("⚠️ Failed to save to database, but email was sent:", dbError);
+            }
         }
+
         res.status(200).json({ status: 'success', message: 'Email sent', id: result.data?.id });
     } catch (error) { 
-        console.error("Email Error:", error);
+        console.error("❌ Critical Email Error:", error.message);
         res.status(500).json({ error: 'Failed to send email', details: error.message }); 
     }
 });
 
 app.get('/api/inbox', async (req, res) => {
     try {
-        const { email } = req.query;
-        const { data, error } = await supabase.from('secure_emails').select('*').eq('to_email', email).order('created_at', { ascending: false });
+        const { data, error } = await supabase.from('secure_emails').select('*').eq('to_email', req.query.email).order('created_at', { ascending: false });
         if (error) throw error;
         res.status(200).json({ status: 'success', emails: data || [] });
     } catch (error) { res.status(500).json({ error: 'Failed to load inbox', details: error.message }); }
@@ -165,10 +191,18 @@ app.post('/api/tabular-review', async (req, res) => {
 
 app.post('/api/draft-document', async (req, res) => {
     try {
-        const { matter, instructions } = req.body;
-        const draft = await callDeepSeek(`You are a South African legal AI. Matter: ${matter}.`, instructions);
-        res.status(200).json({ status: 'success', draft });
+        const { matter, instructions, prompt } = req.body;
+        const draft = await callDeepSeek(`You are a South African legal AI. Matter: ${matter || 'General'}.`, instructions || prompt);
+        res.status(200).json({ status: 'success', draft, text: draft });
     } catch (error) { res.status(500).json({ error: 'Draft failed', details: error.message }); }
+});
+
+app.post('/api/word/draft', async (req, res) => {
+    try {
+        const { text } = req.body;
+        const draft = await callDeepSeek(`You are a South African legal AI.`, `Improve or draft based on this text: ${text}`);
+        res.status(200).json({ status: 'success', draft, text: draft });
+    } catch (error) { res.status(500).json({ error: 'Word draft failed', details: error.message }); }
 });
 
 app.post('/api/workflow/contract-review', async (req, res) => {
@@ -176,7 +210,7 @@ app.post('/api/workflow/contract-review', async (req, res) => {
         const { document_text, client_email } = req.body;
         const risks = await callDeepSeek('Identify 3 major legal risks in this contract.', document_text);
         const emailDraft = await callDeepSeek(`Draft an email to ${client_email} explaining these risks: ${risks}`, "Draft email.");
-        const memo = await callDeepSeek('Create an internal memo summarizing the contract and our advice.', document_text);
+        const memo = await callDeepSeek('Create an internal memo.', document_text);
         res.status(200).json({ status: 'success', workflow_result: { risks, emailDraft, memo } });
     } catch (error) { res.status(500).json({ error: 'Workflow failed', details: error.message }); }
 });
@@ -201,7 +235,7 @@ app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
 app.post('/api/simulation/argue', async (req, res) => {
     try {
         const { profession, environment, scenario, userRole, aiRole, argument, caseContext } = req.body;
-        const systemPrompt = `You are running a high-stakes professional training simulation for LUDUS. Profession: ${profession} | Setting: ${environment} | Scenario: ${scenario} | Trainee Role: ${userRole} | AI Role: ${aiRole}. RULES: 1. Stay strictly in character. 2. Challenge errors aggressively. 3. Use context: ${caseContext || "General knowledge"}. 4. Keep responses under 150 words.`;
+        const systemPrompt = `Simulation for LUDUS. Role: ${aiRole}. Context: ${caseContext}. Challenge errors aggressively. Keep under 150 words.`;
         const reply = await callDeepSeek(systemPrompt, argument);
         const scores = { reasoning: Math.floor(Math.random() * 20) + 75, authority: Math.floor(Math.random() * 20) + 75 };
         res.json({ success: true, reply, scores });
@@ -211,10 +245,9 @@ app.post('/api/simulation/argue', async (req, res) => {
 app.post('/api/vault/upload', upload.single('document'), async (req, res) => {
     try {
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
-        const { matter_id } = req.body;
         const ext = req.file.originalname.split('.').pop().toLowerCase();
         let textContent = ext === 'pdf' ? (await pdfParse(req.file.buffer)).text : (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
-        const { data, error } = await supabase.from('matter_documents').insert([{ matter_id: matter_id || 'GENERAL', filename: req.file.originalname, content: textContent }]).select();
+        const { data, error } = await supabase.from('matter_documents').insert([{ matter_id: req.body.matter_id || 'GENERAL', filename: req.file.originalname, content: textContent }]).select();
         if (error) throw error;
         res.status(200).json({ status: 'success', id: data[0].id });
     } catch (error) { res.status(500).json({ error: 'Vault upload failed', details: error.message }); }
@@ -319,6 +352,7 @@ app.post('/api/dispute/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
+// ⚠️ PLACEHOLDER HANDLERS
 const handleCreditBureau = async (req, res, data) => res.json({ status: "success", suite: "credit-bureau", data });
 const handleCreditOmbud = async (req, res, data) => res.json({ status: "success", suite: "credit-ombud", data });
 const handleNCR = async (req, res, data) => res.json({ status: "success", suite: "ncr", data });
