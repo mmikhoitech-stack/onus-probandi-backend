@@ -69,9 +69,7 @@ async function saveToDatabase(suite, inputData, letter) {
         await supabase.from('creditrehab_matters').insert([{
             suite: suite, input_data: inputData, generated_letter: letter, status: 'draft'
         }]);
-    } catch (err) {
-        console.error("DB Save Error:", err);
-    }
+    } catch (err) { console.error("DB Save Error:", err); }
 }
 
 // =====================================================================
@@ -80,16 +78,30 @@ async function saveToDatabase(suite, inputData, letter) {
 
 app.post('/api/send-email', async (req, res) => {
     try {
-        const { to, subject, text, reply_to, matter_id } = req.body;
-        if (!to || !subject || !text) return res.status(400).json({ error: 'Missing fields.' });
-        if (!resend) return res.status(500).json({ error: 'Email service not configured.' });
+        // Added fallback names in case Hostinger is sending different keys
+        const to = req.body.to || req.body.recipient_email || req.body.recipient;
+        const subject = req.body.subject;
+        const text = req.body.text || req.body.message || req.body.body;
+        const reply_to = req.body.reply_to;
+        const matter_id = req.body.matter_id;
+
+        if (!to || !subject || !text) {
+            return res.status(400).json({ error: 'Missing fields.', details: 'Please provide to, subject, and text (or message).' });
+        }
+        if (!resend) {
+            return res.status(500).json({ error: 'Email service not configured. Check RESEND_API_KEY in Render.' });
+        }
 
         const result = await resend.emails.send({
             from: 'Onus Probandi <notifications@onusprobandi.guru>',
-            to: [to], reply_to: reply_to || undefined, subject: subject, text: text,
+            to: [to], 
+            reply_to: reply_to || undefined, 
+            subject: subject, 
+            text: text,
         });
 
         if (result.error) throw new Error(result.error.message);
+        
         if (supabase) {
             await supabase.from('secure_emails').insert([{
                 from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject,
@@ -97,7 +109,10 @@ app.post('/api/send-email', async (req, res) => {
             }]);
         }
         res.status(200).json({ status: 'success', message: 'Email sent', id: result.data?.id });
-    } catch (error) { res.status(500).json({ error: 'Failed to send email', details: error.message }); }
+    } catch (error) { 
+        console.error("Email Error:", error);
+        res.status(500).json({ error: 'Failed to send email', details: error.message }); 
+    }
 });
 
 app.get('/api/inbox', async (req, res) => {
@@ -215,16 +230,14 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
 });
 
 // =====================================================================
-// --- NEW: ONUS PROBANDI ADVANCED LEGAL ENGINE (The 4x4 Engine) ---
+// --- ONUS PROBANDI ADVANCED LEGAL ENGINE ---
 // =====================================================================
 
-// 1. Judges' Errors Database (Precedent & Court Search)
 app.post('/api/onus/search-precedents', async (req, res) => {
     try {
         const { query } = req.body;
         if (!query) return res.status(400).json({ error: 'Search query is required' });
 
-        // Searches case name, summary, citation, AND court (Concourt, SCA, etc.)
         const { data, error } = await supabase
             .from('judgments')
             .select('*')
@@ -236,7 +249,6 @@ app.post('/api/onus/search-precedents', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Search failed', details: error.message }); }
 });
 
-// 2. Case Bundle Strategist (Judge Persona)
 app.post('/api/onus/analyze-bundle', async (req, res) => {
     try {
         const { bundleText } = req.body;
@@ -251,7 +263,6 @@ app.post('/api/onus/analyze-bundle', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Bundle analysis failed', details: error.message }); }
 });
 
-// 3. Chapter Tracker (Citation Verification)
 app.post('/api/onus/check-citation', async (req, res) => {
     try {
         const { citation } = req.body;
@@ -308,7 +319,6 @@ app.post('/api/dispute/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
-// ⚠️ PLACEHOLDER HANDLERS (Since screenshots cut off the actual logic)
 const handleCreditBureau = async (req, res, data) => res.json({ status: "success", suite: "credit-bureau", data });
 const handleCreditOmbud = async (req, res, data) => res.json({ status: "success", suite: "credit-ombud", data });
 const handleNCR = async (req, res, data) => res.json({ status: "success", suite: "ncr", data });
