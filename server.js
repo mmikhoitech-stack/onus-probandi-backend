@@ -75,13 +75,13 @@ async function saveToDatabase(suite, inputData, letter) {
 }
 
 // =====================================================================
-// --- ONUS PROBANDI & LUDUS CORE ROUTES ---
+// --- CORE ROUTES ---
 // =====================================================================
 
 app.post('/api/send-email', async (req, res) => {
     try {
         const { to, subject, text, reply_to, matter_id } = req.body;
-        if (!to || !subject || !text) return res.status(400).json({ error: 'Missing fields.', details: 'to, subject, text required' });
+        if (!to || !subject || !text) return res.status(400).json({ error: 'Missing fields.' });
         if (!resend) return res.status(500).json({ error: 'Email service not configured.' });
 
         const result = await resend.emails.send({
@@ -97,9 +97,7 @@ app.post('/api/send-email', async (req, res) => {
             }]);
         }
         res.status(200).json({ status: 'success', message: 'Email sent', id: result.data?.id });
-    } catch (error) {
-        res.status(500).json({ error: 'Failed to send email', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Failed to send email', details: error.message }); }
 });
 
 app.get('/api/inbox', async (req, res) => {
@@ -131,7 +129,7 @@ app.get('/api/spaces/:space_id/context', async (req, res) => {
 
 app.post('/api/tabular-review', async (req, res) => {
     try {
-        const { matter_id, columns, flags } = req.body;
+        const { matter_id, columns } = req.body;
         const { data: docs, error } = await supabase.from('matter_documents').select('filename, content').eq('matter_id', matter_id);
         if (error) throw error;
         if (!docs || docs.length === 0) return res.status(404).json({ error: 'No documents found' });
@@ -162,7 +160,7 @@ app.post('/api/workflow/contract-review', async (req, res) => {
     try {
         const { document_text, client_email } = req.body;
         const risks = await callDeepSeek('Identify 3 major legal risks in this contract.', document_text);
-        const emailDraft = await callDeepSeek(`Draft an email to ${client_email} explaining these risks: ${risks}`, "Your instructions here");
+        const emailDraft = await callDeepSeek(`Draft an email to ${client_email} explaining these risks: ${risks}`, "Draft email.");
         const memo = await callDeepSeek('Create an internal memo summarizing the contract and our advice.', document_text);
         res.status(200).json({ status: 'success', workflow_result: { risks, emailDraft, memo } });
     } catch (error) { res.status(500).json({ error: 'Workflow failed', details: error.message }); }
@@ -188,16 +186,7 @@ app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
 app.post('/api/simulation/argue', async (req, res) => {
     try {
         const { profession, environment, scenario, userRole, aiRole, argument, caseContext } = req.body;
-        const systemPrompt = `
-            You are running a high-stakes professional training simulation for LUDUS.
-            Profession: ${profession} | Setting: ${environment} | Scenario: ${scenario}
-            Trainee Role: ${userRole} | AI Role: ${aiRole}
-            RULES:
-            1. Stay strictly in character as the ${aiRole}.
-            2. Challenge errors aggressively based on industry standards.
-            3. Use this context: ${caseContext || "General industry knowledge"}.
-            4. Keep responses under 150 words. Demand precise answers. Do not break character.
-        `;
+        const systemPrompt = `You are running a high-stakes professional training simulation for LUDUS. Profession: ${profession} | Setting: ${environment} | Scenario: ${scenario} | Trainee Role: ${userRole} | AI Role: ${aiRole}. RULES: 1. Stay strictly in character. 2. Challenge errors aggressively. 3. Use context: ${caseContext || "General knowledge"}. 4. Keep responses under 150 words.`;
         const reply = await callDeepSeek(systemPrompt, argument);
         const scores = { reasoning: Math.floor(Math.random() * 20) + 75, authority: Math.floor(Math.random() * 20) + 75 };
         res.json({ success: true, reply, scores });
@@ -226,26 +215,25 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
 });
 
 // =====================================================================
-// --- NEW: ONUS PROBANDI ADVANCED LEGAL ENGINE ---
+// --- NEW: ONUS PROBANDI ADVANCED LEGAL ENGINE (The 4x4 Engine) ---
 // =====================================================================
 
-// 1. Judges' Errors Database (Precedent Search)
+// 1. Judges' Errors Database (Precedent & Court Search)
 app.post('/api/onus/search-precedents', async (req, res) => {
     try {
         const { query } = req.body;
         if (!query) return res.status(400).json({ error: 'Search query is required' });
 
+        // Searches case name, summary, citation, AND court (Concourt, SCA, etc.)
         const { data, error } = await supabase
             .from('judgments')
             .select('*')
-            .or(`case_name.ilike.%${query}%,summary.ilike.%${query}%,citation.ilike.%${query}%`)
+            .or(`case_name.ilike.%${query}%,summary.ilike.%${query}%,citation.ilike.%${query}%,court.ilike.%${query}%`)
             .limit(10);
 
         if (error) throw error;
         res.status(200).json({ status: 'success', results: data || [] });
-    } catch (error) {
-        res.status(500).json({ error: 'Search failed', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Search failed', details: error.message }); }
 });
 
 // 2. Case Bundle Strategist (Judge Persona)
@@ -260,9 +248,7 @@ app.post('/api/onus/analyze-bundle', async (req, res) => {
 
         const analysis = await callDeepSeek(systemPrompt, bundleText);
         res.status(200).json({ status: 'success', analysis });
-    } catch (error) {
-        res.status(500).json({ error: 'Bundle analysis failed', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Bundle analysis failed', details: error.message }); }
 });
 
 // 3. Chapter Tracker (Citation Verification)
@@ -277,21 +263,14 @@ app.post('/api/onus/check-citation', async (req, res) => {
             .ilike('citation', `%${citation}%`)
             .single();
 
-        if (error && error.code !== 'PGRST116') { 
-            throw error; 
-        }
+        if (error && error.code !== 'PGRST116') { throw error; }
 
         if (!data) {
-            return res.status(404).json({ 
-                status: 'unknown', 
-                message: 'Citation not found in database. Please verify manually.' 
-            });
+            return res.status(404).json({ status: 'unknown', message: 'Citation not found in database. Please verify manually.' });
         }
 
         res.status(200).json({ status: 'success', judgment: data });
-    } catch (error) {
-        res.status(500).json({ error: 'Citation check failed', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Citation check failed', details: error.message }); }
 });
 
 // =====================================================================
@@ -326,12 +305,10 @@ app.post('/api/dispute/draft', async (req, res) => {
             case 'cros': return await handleCROS(req, res, userData);
             default: return res.status(400).json({ error: 'Invalid suite' });
         }
-    } catch (error) {
-        res.status(500).json({ error: 'Dispute drafting failed', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
-// (Placeholder dummy functions for CreditRehab routes so the server doesn't crash)
+// ⚠️ PLACEHOLDER HANDLERS (Since screenshots cut off the actual logic)
 const handleCreditBureau = async (req, res, data) => res.json({ status: "success", suite: "credit-bureau", data });
 const handleCreditOmbud = async (req, res, data) => res.json({ status: "success", suite: "credit-ombud", data });
 const handleNCR = async (req, res, data) => res.json({ status: "success", suite: "ncr", data });
