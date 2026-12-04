@@ -88,7 +88,6 @@ app.post('/api/send-email', async (req, res) => {
     console.log("🚀 NEW EMAIL REQUEST RECEIVED:", req.body);
 
     try {
-        // Accept any variation of field names Hostinger or Word might send
         const to = req.body.to || req.body.recipient || req.body.recipient_email || req.body.email;
         const subject = req.body.subject || req.body.title || "Secure Message";
         const text = req.body.text || req.body.message || req.body.body || req.body.content;
@@ -263,25 +262,83 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
 });
 
 // =====================================================================
-// --- ONUS PROBANDI ADVANCED LEGAL ENGINE ---
+// --- ONUS PROBANDI ADVANCED LEGAL ENGINE (THE EXTRAS) ---
 // =====================================================================
 
-app.post('/api/onus/search-precedents', async (req, res) => {
+// 1. UNIVERSAL AUDIT / VERITY SUITE (The Killer Feature)
+app.post('/api/onus/audit', async (req, res) => {
     try {
-        const { query } = req.body;
-        if (!query) return res.status(400).json({ error: 'Search query is required' });
+        const citationText = req.body.citation || req.body.citationText; 
+        if (!citationText) return res.status(400).json({ error: 'Citation is required' });
 
-        const { data, error } = await supabase
-            .from('judgments')
-            .select('*')
-            .or(`case_name.ilike.%${query}%,summary.ilike.%${query}%,citation.ilike.%${query}%,court.ilike.%${query}%`)
-            .limit(10);
+        const systemPrompt = `You are the core AI engine for the "Verity Suite" on Onus Probandi. Execute a 4-stage pipeline: Parse, Canonicalise, Detect, Audit.
+        Check for AI-Generated citations, Unverifiable authorities, Inaccurate metadata, and Ghost Cases.
+        
+        CRITICAL INSTRUCTION: Use your internal training data to verify well-known South African case law. If the citation is a famous, genuine case (e.g., S v Makwanyane, EFF v Speaker), you MUST mark it as "VERIFIED". 
+        
+        If the case looks like an AI hallucination (fake citation patterns, fake judges, wrong year), mark it as "FLAGGED" or "UNVERIFIABLE".
+        
+        Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning here."}`;
 
-        if (error) throw error;
-        res.status(200).json({ status: 'success', results: data || [] });
-    } catch (error) { res.status(500).json({ error: 'Search failed', details: error.message }); }
+        const rawJson = await callDeepSeek(systemPrompt, `Audit this citation: ${citationText}`);
+        
+        let auditResult;
+        try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); }
+        catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
+
+        res.status(200).json({ success: true, ...auditResult });
+    } catch (error) { res.status(500).json({ error: 'Verity Audit failed', details: error.message }); }
 });
 
+// 2. PRECEDENT SEARCH (Judges' Errors Database)
+app.post('/api/onus/precedent-search', async (req, res) => {
+    try {
+        const issueDescription = req.body.query || req.body.issueDescription;
+        if (!issueDescription) return res.status(400).json({ error: 'Search query is required' });
+
+        const systemPrompt = `You are a senior South African legal researcher and veteran mediator with 35 years of experience in the High Court, SCA, and Land Claims Court. 
+        Analyze the issue described. Find precedents where a higher court (SCA or ConCourt) corrected a judge's error.
+        Focus on: Procedural errors (Uniform Rules), Substantive errors (misapplied Roman-Dutch law), and "Dead Law" checks.
+        Provide a summary of the correction, the new binding principle, and a strategy for Heads of Argument.`;
+
+        const precedents = await callDeepSeek(systemPrompt, `Find precedents for this judge's error: ${issueDescription}`);
+        res.status(200).json({ status: 'success', precedents });
+    } catch (error) { res.status(500).json({ error: 'Precedent search failed', details: error.message }); }
+});
+
+// 3. MASTER DRAFTING (Constitutional & Rule Compliance)
+app.post('/api/onus/draft', async (req, res) => {
+    try {
+        const facts = req.body.facts || req.body.prompt || req.body.text;
+        const applicationType = req.body.applicationType || "Legal Document";
+        const caseLawContext = req.body.caseLawContext || "None provided.";
+
+        const systemPrompt = `You are the core drafting engine for Onus Probandi. You are an expert in Roman-Dutch law, English common law, and the Constitution of South Africa (Section 2 Supremacy).
+        Draft all applications (ex parte, urgent, ordinary), Notices of Motion, Founding Affidavits, and Heads of Argument in the exact format of the SA High Court.
+        Check all cited laws against the Bill of Rights. If a law is unconstitutional, flag it as a "Dead Law".
+        Use bracketed placeholders [LIKE THIS] for user details. Maintain a formal, persuasive tone.`;
+
+        const draft = await callDeepSeek(systemPrompt, `Draft a ${applicationType} based on these facts: ${facts}. Context: ${caseLawContext}`);
+        res.status(200).json({ status: 'success', draft, text: draft });
+    } catch (error) { res.status(500).json({ error: 'Drafting failed', details: error.message }); }
+});
+
+// 4. DEEP RESEARCH
+app.post('/api/onus/research', async (req, res) => {
+    try {
+        const { researchQuery } = req.body;
+        if (!researchQuery) return res.status(400).json({ error: 'Research query is required' });
+
+        const systemPrompt = `You are the advanced research engine for Onus Probandi. You are an expert in South African law.
+        Provide a comprehensive legal opinion based on the query. 
+        Structure your response with: 1. The Legal Question. 2. Applicable Legislation. 3. Relevant Case Law (SCA/ConCourt). 4. Practical Application.`;
+
+        const research = await callDeepSeek(systemPrompt, `Research this legal question: ${researchQuery}`);
+        res.status(200).json({ status: 'success', research });
+    } catch (error) { res.status(500).json({ error: 'Research failed', details: error.message }); }
+});
+
+// 5. BUNDLE ANALYSIS (From your original code)
 app.post('/api/onus/analyze-bundle', async (req, res) => {
     try {
         const { bundleText } = req.body;
@@ -294,27 +351,6 @@ app.post('/api/onus/analyze-bundle', async (req, res) => {
         const analysis = await callDeepSeek(systemPrompt, bundleText);
         res.status(200).json({ status: 'success', analysis });
     } catch (error) { res.status(500).json({ error: 'Bundle analysis failed', details: error.message }); }
-});
-
-app.post('/api/onus/check-citation', async (req, res) => {
-    try {
-        const { citation } = req.body;
-        if (!citation) return res.status(400).json({ error: 'Citation is required' });
-
-        const { data, error } = await supabase
-            .from('judgments')
-            .select('*')
-            .ilike('citation', `%${citation}%`)
-            .single();
-
-        if (error && error.code !== 'PGRST116') { throw error; }
-
-        if (!data) {
-            return res.status(404).json({ status: 'unknown', message: 'Citation not found in database. Please verify manually.' });
-        }
-
-        res.status(200).json({ status: 'success', judgment: data });
-    } catch (error) { res.status(500).json({ error: 'Citation check failed', details: error.message }); }
 });
 
 // =====================================================================
