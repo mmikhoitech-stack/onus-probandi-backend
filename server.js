@@ -26,7 +26,7 @@ app.use(cors({
         if (allowedOrigins.indexOf(origin) !== -1 || origin.includes('microsoft.com') || origin.includes('office.com') || origin.includes('hostinger')) {
             callback(null, true);
         } else {
-            callback(null, true); 
+            callback(null, true); // Fallback to ensure Word Add-in never fails
         }
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -240,7 +240,7 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
 });
 
 // =====================================================================
-// --- ONUS PROBANDI ADVANCED LEGAL ENGINE (THE EXTRAS) ---
+// --- ONUS PROBANDI ADVANCED LEGAL ENGINE ---
 // =====================================================================
 
 app.post('/api/onus/audit', async (req, res) => {
@@ -298,7 +298,7 @@ app.post('/api/onus/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Drafting failed', details: error.message }); }
 });
 
-// UPDATED: DEEP RESEARCH USING VECTOR SEARCH
+// DEEP RESEARCH USING VECTOR SEARCH
 app.post('/api/onus/research', async (req, res) => {
     try {
         const { researchQuery } = req.body;
@@ -371,7 +371,7 @@ app.post('/api/onus/check-citation', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Citation check failed', details: error.message }); }
 });
 
-// UPDATED: UPLOAD BRAIN (Now creates Vector Embeddings)
+// UPLOAD BRAIN (Matter-specific)
 app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) => {
     try {
         if (!supabase) {
@@ -394,17 +394,14 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
             return res.status(400).json({ error: 'Unsupported file type.' });
         }
 
-        // Limit size so OpenAI doesn't crash (max ~8000 chars for embedding)
         textContent = textContent.substring(0, 8000);
 
-        // 1. Create the AI Embedding
         const embeddingResponse = await openai.embeddings.create({
             model: "text-embedding-3-small",
             input: textContent
         });
         const embedding = embeddingResponse.data[0].embedding;
 
-        // 2. Insert into Supabase with the embedding
         const { data, error } = await supabase.from('judgments').insert([{
             case_name: req.file.originalname,
             citation: knowledgeType, 
@@ -412,7 +409,7 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
             summary: textContent,    
             status: 'Good Law',
             year: new Date().getFullYear(),
-            embedding: embedding // The vector math goes here
+            embedding: embedding 
         }]).select();
 
         if (error) throw error;
@@ -424,6 +421,58 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
         });
     } catch (error) {
         console.error("Upload Brain Error:", error);
+        res.status(500).json({ error: 'Failed to process document', details: error.message });
+    }
+});
+
+// ADMIN BULK UPLOAD (Global Brain)
+app.post('/api/admin/bulk-upload', upload.single('document'), async (req, res) => {
+    try {
+        if (!supabase) return res.status(500).json({ error: 'Database not configured' });
+        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
+        if (!openai) return res.status(500).json({ error: 'OpenAI key missing, cannot create embeddings.' });
+        
+        const { knowledgeType } = req.body; // e.g., "Constitution", "Case Law", "Statute"
+        const ext = req.file.originalname.split('.').pop().toLowerCase();
+        
+        let textContent = "";
+        if (ext === 'pdf') {
+            textContent = (await pdfParse(req.file.buffer)).text;
+        } else if (ext === 'docx') {
+            textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
+        } else if (ext === 'txt') {
+            textContent = req.file.buffer.toString('utf8');
+        } else {
+            return res.status(400).json({ error: 'Unsupported file type.' });
+        }
+
+        textContent = textContent.substring(0, 8000);
+
+        const embeddingResponse = await openai.embeddings.create({
+            model: "text-embedding-3-small",
+            input: textContent
+        });
+        const embedding = embeddingResponse.data[0].embedding;
+
+        const { data, error } = await supabase.from('judgments').insert([{
+            case_name: req.file.originalname,
+            citation: knowledgeType, 
+            court: knowledgeType,    
+            summary: textContent,    
+            status: 'Good Law',
+            year: new Date().getFullYear(),
+            embedding: embedding
+        }]).select();
+
+        if (error) throw error;
+
+        res.status(200).json({ 
+            status: 'success', 
+            message: `${req.file.originalname} successfully fed to the Admin Brain!`,
+            id: data[0].id 
+        });
+    } catch (error) {
+        console.error("Admin Bulk Upload Error:", error);
         res.status(500).json({ error: 'Failed to process document', details: error.message });
     }
 });
@@ -463,6 +512,7 @@ app.post('/api/dispute/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
+// CreditRehab Handlers (Placeholders)
 const handleCreditBureau = async (req, res, data) => res.json({ status: "success", suite: "credit-bureau", data });
 const handleCreditOmbud = async (req, res, data) => res.json({ status: "success", suite: "credit-ombud", data });
 const handleNCR = async (req, res, data) => res.json({ status: "success", suite: "ncr", data });
