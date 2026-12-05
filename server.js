@@ -85,52 +85,37 @@ async function saveToDatabase(suite, inputData, letter) {
 // =====================================================================
 
 app.post('/api/send-email', async (req, res) => {
-    console.log("🚀 NEW EMAIL REQUEST RECEIVED:", req.body);
     try {
         const to = req.body.to || req.body.recipient || req.body.recipient_email || req.body.email;
         const subject = req.body.subject || req.body.title || "Secure Message";
         const text = req.body.text || req.body.message || req.body.body || req.body.content;
         
-        if (!to || !text) {
-            console.error("❌ Missing fields. Received:", req.body);
-            return res.status(400).json({ error: 'Missing fields', details: 'Backend could not find to/text in the request body.' });
-        }
-        if (!resend) {
-            console.error("❌ Resend is not configured.");
-            return res.status(500).json({ error: 'Email service not configured.' });
-        }
+        if (!to || !text) return res.status(400).json({ error: 'Missing fields', details: 'Could not find to/text in request body.' });
+        if (!resend) return res.status(500).json({ error: 'Email service not configured.' });
 
-        console.log(`📧 Attempting to send email to ${to} via Resend...`);
         const result = await resend.emails.send({
             from: 'Onus Probandi <notifications@onusprobandi.guru>',
             to: [to], subject: subject, text: text,
         });
 
-        if (result.error) {
-            console.error("❌ Resend API Error:", result.error);
-            throw new Error(result.error.message);
-        }
+        if (result.error) throw new Error(result.error.message);
 
-        console.log("✅ Email sent successfully via Resend!");
         if (supabase) {
             try {
                 await supabase.from('secure_emails').insert([{
                     from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject,
                     body: text, matter_id: req.body.matter_id || null, direction: 'outbound'
                 }]);
-                console.log("✅ Saved to Supabase database.");
-            } catch (dbError) {
-                console.error("⚠️ Failed to save to database, but email was sent:", dbError);
-            }
+            } catch (dbError) { console.error("⚠️ Failed to save to database:", dbError); }
         }
         res.status(200).json({ status: 'success', message: 'Email sent', id: result.data?.id });
     } catch (error) { 
-        console.error("❌ Critical Email Error:", error.message);
         res.status(500).json({ error: 'Failed to send email', details: error.message }); 
     }
 });
 
 app.get('/api/inbox', async (req, res) => {
+    if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     try {
         const { data, error } = await supabase.from('secure_emails').select('*').eq('to_email', req.query.email).order('created_at', { ascending: false });
         if (error) throw error;
@@ -139,6 +124,7 @@ app.get('/api/inbox', async (req, res) => {
 });
 
 app.post('/api/spaces/create', async (req, res) => {
+    if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     try {
         const { space_name, client_id, permissions } = req.body;
         const { data, error } = await supabase.from('spaces').insert([{ space_name, client_id, permissions: permissions || 'private' }]).select();
@@ -148,6 +134,7 @@ app.post('/api/spaces/create', async (req, res) => {
 });
 
 app.get('/api/spaces/:space_id/context', async (req, res) => {
+    if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     try {
         const { space_id } = req.params;
         const { data: docs } = await supabase.from('matter_documents').select('filename').eq('matter_id', space_id);
@@ -157,6 +144,7 @@ app.get('/api/spaces/:space_id/context', async (req, res) => {
 });
 
 app.post('/api/tabular-review', async (req, res) => {
+    if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     try {
         const { matter_id, columns } = req.body;
         const { data: docs, error } = await supabase.from('matter_documents').select('filename, content').eq('matter_id', matter_id);
@@ -231,6 +219,7 @@ app.post('/api/simulation/argue', async (req, res) => {
 });
 
 app.post('/api/vault/upload', upload.single('document'), async (req, res) => {
+    if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     try {
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
         const ext = req.file.originalname.split('.').pop().toLowerCase();
@@ -254,7 +243,6 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
 // --- ONUS PROBANDI ADVANCED LEGAL ENGINE (THE EXTRAS) ---
 // =====================================================================
 
-// 1. UNIVERSAL AUDIT / VERITY SUITE (The Killer Feature)
 app.post('/api/onus/audit', async (req, res) => {
     try {
         const citationText = req.body.citation || req.body.citationText; 
@@ -279,7 +267,6 @@ app.post('/api/onus/audit', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Verity Audit failed', details: error.message }); }
 });
 
-// 2. PRECEDENT SEARCH (Judges' Errors Database)
 app.post('/api/onus/precedent-search', async (req, res) => {
     try {
         const issueDescription = req.body.query || req.body.issueDescription;
@@ -295,7 +282,6 @@ app.post('/api/onus/precedent-search', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Precedent search failed', details: error.message }); }
 });
 
-// 3. MASTER DRAFTING (Constitutional & Rule Compliance)
 app.post('/api/onus/draft', async (req, res) => {
     try {
         const facts = req.body.facts || req.body.prompt || req.body.text;
@@ -312,7 +298,6 @@ app.post('/api/onus/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Drafting failed', details: error.message }); }
 });
 
-// 4. DEEP RESEARCH
 app.post('/api/onus/research', async (req, res) => {
     try {
         const { researchQuery } = req.body;
@@ -327,7 +312,6 @@ app.post('/api/onus/research', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Research failed', details: error.message }); }
 });
 
-// 5. BUNDLE ANALYSIS (CoJudge)
 app.post('/api/onus/analyze-bundle', async (req, res) => {
     try {
         const { bundleText } = req.body;
@@ -342,8 +326,8 @@ app.post('/api/onus/analyze-bundle', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Bundle analysis failed', details: error.message }); }
 });
 
-// 6. CHAPTER TRACKER (Citation Verification)
 app.post('/api/onus/check-citation', async (req, res) => {
+    if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     try {
         const { citation } = req.body;
         if (!citation) return res.status(400).json({ error: 'Citation is required' });
@@ -367,6 +351,9 @@ app.post('/api/onus/check-citation', async (req, res) => {
 // 7. UPLOAD BRAIN (Universal Document Processor for Onus & Ludus)
 app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) => {
     try {
+        if (!supabase) {
+            return res.status(500).json({ error: 'Database not configured', details: 'Supabase URL or Key is missing in Render environment variables.' });
+        }
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
         
         const { knowledgeType } = req.body;
@@ -383,7 +370,6 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
             return res.status(400).json({ error: 'Unsupported file type. Please upload PDF, DOCX, or TXT.' });
         }
 
-        // Limit size to prevent database crashes (approx 500k chars)
         textContent = textContent.substring(0, 500000);
 
         const { data, error } = await supabase.from('judgments').insert([{
@@ -443,7 +429,7 @@ app.post('/api/dispute/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
-// ⚠️ PLACEHOLDER HANDLERS
+// CreditRehab Handlers (Placeholders for now)
 const handleCreditBureau = async (req, res, data) => res.json({ status: "success", suite: "credit-bureau", data });
 const handleCreditOmbud = async (req, res, data) => res.json({ status: "success", suite: "credit-ombud", data });
 const handleNCR = async (req, res, data) => res.json({ status: "success", suite: "ncr", data });
