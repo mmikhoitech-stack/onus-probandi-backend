@@ -26,7 +26,7 @@ app.use(cors({
         if (allowedOrigins.indexOf(origin) !== -1 || origin.includes('microsoft.com') || origin.includes('office.com') || origin.includes('hostinger')) {
             callback(null, true);
         } else {
-            callback(null, true); // Fallback to ensure Word Add-in never fails
+            callback(null, true); 
         }
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -298,17 +298,40 @@ app.post('/api/onus/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Drafting failed', details: error.message }); }
 });
 
+// UPDATED: DEEP RESEARCH USING VECTOR SEARCH
 app.post('/api/onus/research', async (req, res) => {
     try {
         const { researchQuery } = req.body;
         if (!researchQuery) return res.status(400).json({ error: 'Research query is required' });
+        if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
 
+        // 1. Convert the user's question into a vector embedding
+        const embeddingResponse = await openai.embeddings.create({
+            model: "text-embedding-3-small",
+            input: researchQuery
+        });
+        const queryEmbedding = embeddingResponse.data[0].embedding;
+
+        // 2. Search the 'judgments' table for the closest match
+        const { data: documents, error } = await supabase.rpc('match_judgments', {
+            query_embedding: queryEmbedding,
+            match_threshold: 0.3, 
+            match_count: 3
+        });
+        if (error) throw error;
+
+        // 3. Feed the found documents to DeepSeek to write the answer
+        const contextText = documents.map(doc => doc.summary).join('\n\n---\n\n') || "No specific documents found in the Brain.";
+        
         const systemPrompt = `You are the advanced research engine for Onus Probandi. You are an expert in South African law.
-        Provide a comprehensive legal opinion based on the query. 
+        Answer the question using ONLY the following context from the user's uploaded documents:
+        
+        ${contextText}
+        
         Structure your response with: 1. The Legal Question. 2. Applicable Legislation. 3. Relevant Case Law (SCA/ConCourt). 4. Practical Application.`;
 
         const research = await callDeepSeek(systemPrompt, `Research this legal question: ${researchQuery}`);
-        res.status(200).json({ status: 'success', research });
+        res.status(200).json({ status: 'success', research, sources: documents.map(d => d.case_name) });
     } catch (error) { res.status(500).json({ error: 'Research failed', details: error.message }); }
 });
 
@@ -348,13 +371,14 @@ app.post('/api/onus/check-citation', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Citation check failed', details: error.message }); }
 });
 
-// 7. UPLOAD BRAIN (Universal Document Processor for Onus & Ludus)
+// UPDATED: UPLOAD BRAIN (Now creates Vector Embeddings)
 app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) => {
     try {
         if (!supabase) {
-            return res.status(500).json({ error: 'Database not configured', details: 'Supabase URL or Key is missing in Render environment variables.' });
+            return res.status(500).json({ error: 'Database not configured', details: 'Supabase keys missing.' });
         }
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
+        if (!openai) return res.status(500).json({ error: 'OpenAI key missing, cannot create embeddings.' });
         
         const { knowledgeType } = req.body;
         const ext = req.file.originalname.split('.').pop().toLowerCase();
@@ -367,25 +391,35 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
         } else if (ext === 'txt') {
             textContent = req.file.buffer.toString('utf8');
         } else {
-            return res.status(400).json({ error: 'Unsupported file type. Please upload PDF, DOCX, or TXT.' });
+            return res.status(400).json({ error: 'Unsupported file type.' });
         }
 
-        textContent = textContent.substring(0, 500000);
+        // Limit size so OpenAI doesn't crash (max ~8000 chars for embedding)
+        textContent = textContent.substring(0, 8000);
 
+        // 1. Create the AI Embedding
+        const embeddingResponse = await openai.embeddings.create({
+            model: "text-embedding-3-small",
+            input: textContent
+        });
+        const embedding = embeddingResponse.data[0].embedding;
+
+        // 2. Insert into Supabase with the embedding
         const { data, error } = await supabase.from('judgments').insert([{
             case_name: req.file.originalname,
             citation: knowledgeType, 
             court: knowledgeType,    
             summary: textContent,    
             status: 'Good Law',
-            year: new Date().getFullYear()
+            year: new Date().getFullYear(),
+            embedding: embedding // The vector math goes here
         }]).select();
 
         if (error) throw error;
 
         res.status(200).json({ 
             status: 'success', 
-            message: `${knowledgeType} uploaded successfully!`,
+            message: `${knowledgeType} uploaded and indexed into the Brain!`,
             id: data[0].id 
         });
     } catch (error) {
@@ -429,7 +463,6 @@ app.post('/api/dispute/draft', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
-// CreditRehab Handlers (Placeholders for now)
 const handleCreditBureau = async (req, res, data) => res.json({ status: "success", suite: "credit-bureau", data });
 const handleCreditOmbud = async (req, res, data) => res.json({ status: "success", suite: "credit-ombud", data });
 const handleNCR = async (req, res, data) => res.json({ status: "success", suite: "ncr", data });
