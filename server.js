@@ -36,7 +36,7 @@ app.use(cors({
 app.use(express.json({ limit: '50mb' }));
 
 // --- SETUP CLIENTS ---
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY
     ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY)
@@ -86,7 +86,6 @@ async function saveToDatabase(suite, inputData, letter) {
 
 app.post('/api/send-email', async (req, res) => {
     console.log("🚀 NEW EMAIL REQUEST RECEIVED:", req.body);
-
     try {
         const to = req.body.to || req.body.recipient || req.body.recipient_email || req.body.email;
         const subject = req.body.subject || req.body.title || "Secure Message";
@@ -96,19 +95,15 @@ app.post('/api/send-email', async (req, res) => {
             console.error("❌ Missing fields. Received:", req.body);
             return res.status(400).json({ error: 'Missing fields', details: 'Backend could not find to/text in the request body.' });
         }
-
         if (!resend) {
             console.error("❌ Resend is not configured.");
             return res.status(500).json({ error: 'Email service not configured.' });
         }
 
         console.log(`📧 Attempting to send email to ${to} via Resend...`);
-
         const result = await resend.emails.send({
             from: 'Onus Probandi <notifications@onusprobandi.guru>',
-            to: [to], 
-            subject: subject, 
-            text: text,
+            to: [to], subject: subject, text: text,
         });
 
         if (result.error) {
@@ -117,23 +112,17 @@ app.post('/api/send-email', async (req, res) => {
         }
 
         console.log("✅ Email sent successfully via Resend!");
-        
         if (supabase) {
             try {
                 await supabase.from('secure_emails').insert([{
-                    from_email: 'notifications@onusprobandi.guru', 
-                    to_email: to, 
-                    subject: subject,
-                    body: text, 
-                    matter_id: req.body.matter_id || null, 
-                    direction: 'outbound'
+                    from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject,
+                    body: text, matter_id: req.body.matter_id || null, direction: 'outbound'
                 }]);
                 console.log("✅ Saved to Supabase database.");
             } catch (dbError) {
                 console.error("⚠️ Failed to save to database, but email was sent:", dbError);
             }
         }
-
         res.status(200).json({ status: 'success', message: 'Email sent', id: result.data?.id });
     } catch (error) { 
         console.error("❌ Critical Email Error:", error.message);
@@ -338,7 +327,7 @@ app.post('/api/onus/research', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Research failed', details: error.message }); }
 });
 
-// 5. BUNDLE ANALYSIS (From your original code)
+// 5. BUNDLE ANALYSIS (CoJudge)
 app.post('/api/onus/analyze-bundle', async (req, res) => {
     try {
         const { bundleText } = req.body;
@@ -351,6 +340,72 @@ app.post('/api/onus/analyze-bundle', async (req, res) => {
         const analysis = await callDeepSeek(systemPrompt, bundleText);
         res.status(200).json({ status: 'success', analysis });
     } catch (error) { res.status(500).json({ error: 'Bundle analysis failed', details: error.message }); }
+});
+
+// 6. CHAPTER TRACKER (Citation Verification)
+app.post('/api/onus/check-citation', async (req, res) => {
+    try {
+        const { citation } = req.body;
+        if (!citation) return res.status(400).json({ error: 'Citation is required' });
+
+        const { data, error } = await supabase
+            .from('judgments')
+            .select('*')
+            .ilike('citation', `%${citation}%`)
+            .single();
+
+        if (error && error.code !== 'PGRST116') { throw error; }
+
+        if (!data) {
+            return res.status(404).json({ status: 'unknown', message: 'Citation not found in database. Please verify manually.' });
+        }
+
+        res.status(200).json({ status: 'success', judgment: data });
+    } catch (error) { res.status(500).json({ error: 'Citation check failed', details: error.message }); }
+});
+
+// 7. UPLOAD BRAIN (Universal Document Processor for Onus & Ludus)
+app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) => {
+    try {
+        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
+        
+        const { knowledgeType } = req.body;
+        const ext = req.file.originalname.split('.').pop().toLowerCase();
+        
+        let textContent = "";
+        if (ext === 'pdf') {
+            textContent = (await pdfParse(req.file.buffer)).text;
+        } else if (ext === 'docx') {
+            textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
+        } else if (ext === 'txt') {
+            textContent = req.file.buffer.toString('utf8');
+        } else {
+            return res.status(400).json({ error: 'Unsupported file type. Please upload PDF, DOCX, or TXT.' });
+        }
+
+        // Limit size to prevent database crashes (approx 500k chars)
+        textContent = textContent.substring(0, 500000);
+
+        const { data, error } = await supabase.from('judgments').insert([{
+            case_name: req.file.originalname,
+            citation: knowledgeType, 
+            court: knowledgeType,    
+            summary: textContent,    
+            status: 'Good Law',
+            year: new Date().getFullYear()
+        }]).select();
+
+        if (error) throw error;
+
+        res.status(200).json({ 
+            status: 'success', 
+            message: `${knowledgeType} uploaded successfully!`,
+            id: data[0].id 
+        });
+    } catch (error) {
+        console.error("Upload Brain Error:", error);
+        res.status(500).json({ error: 'Failed to process document', details: error.message });
+    }
 });
 
 // =====================================================================
