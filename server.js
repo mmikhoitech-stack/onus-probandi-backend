@@ -14,7 +14,6 @@ const app = express();
 const port = process.env.PORT || 10000;
 
 // --- CORS CONFIGURATION ---
-// CRITICAL: Allowed localhost for Word Add-in testing
 app.use(cors({
     origin: function (origin, callback) {
         if (!origin) return callback(null, true);
@@ -27,7 +26,7 @@ app.use(cors({
         if (allowedOrigins.indexOf(origin) !== -1 || origin.includes('microsoft.com') || origin.includes('office.com') || origin.includes('hostinger')) {
             callback(null, true);
         } else {
-            callback(null, true); // Fallback
+            callback(null, true); 
         }
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -70,6 +69,62 @@ const callDeepSeek = async (systemPrompt, userPrompt) => {
         throw error;
     }
 };
+
+// --- HELPER: TEXT CHUNKING (For massive books) ---
+const chunkText = (text, maxLength = 5000) => {
+    const chunks = [];
+    for (let i = 0; i < text.length; i += maxLength) {
+        chunks.push(text.substring(i, i + maxLength));
+    }
+    return chunks;
+};
+
+// =====================================================================
+// --- AUTOMATED INGESTION PIPELINE ---
+// =====================================================================
+
+// This route allows you to send a URL (e.g., a SAFLII judgment or PubMed article) and it auto-processes it.
+app.post('/api/admin/automated-ingest', async (req, res) => {
+    try {
+        if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured.' });
+        const { documentUrl, knowledgeType, title } = req.body;
+
+        if (!documentUrl) return res.status(400).json({ error: 'Document URL is required' });
+
+        console.log(`Ingesting: ${documentUrl}`);
+        
+        // 1. Fetch the document (Assuming it's plain text or a simple webpage for now)
+        const response = await fetch(documentUrl);
+        const rawText = await response.text();
+        
+        if (!rawText) throw new Error("Failed to download text from URL.");
+
+        // 2. Chunk the text
+        const chunks = chunkText(rawText.substring(0, 20000)); // Limit to first 20k chars for safety
+        
+        // 3. Process each chunk
+        for (const chunk of chunks) {
+            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
+            const embedding = embeddingResponse.data[0].embedding;
+
+            await supabase.from('judgments').insert([{
+                case_name: title || documentUrl,
+                citation: knowledgeType || 'Automated Ingestion',
+                court: knowledgeType || 'Unknown',
+                summary: chunk,
+                status: 'Good Law',
+                year: new Date().getFullYear(),
+                embedding: embedding
+            }]);
+        }
+
+        res.status(200).json({ status: 'success', message: `Successfully ingested ${documentUrl} into the Brain!` });
+    } catch (error) {
+        console.error("Automated Ingestion Error:", error);
+        res.status(500).json({ error: 'Failed to ingest document', details: error.message });
+    }
+});
+
 
 // =====================================================================
 // --- CORE ROUTES & SECURE EMAIL ---
@@ -246,19 +301,16 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
 // --- ONUS PROBANDI: ADVANCED LEGAL ENGINE (COJUDGE & VERITY) ---
 // =====================================================================
 
-// THE MISSING ROUTE FOR THE WORD ADD-IN!
 app.post('/api/onus/harvey-protocol', async (req, res) => {
     try {
         const { draftText } = req.body;
         if (!draftText) return res.status(400).json({ error: 'Draft text is required' });
 
-        // 1. The Judge's Critique
         const judgePrompt = `You are a strict, highly intelligent, and adversarial High Court Judge. 
         Review this legal draft. Find the procedural flaws, missing elements, or weak arguments. 
         Be ruthless. Do not praise the draft. Demand better authority. Keep it under 150 words.`;
         const judgeCritique = await callDeepSeek(judgePrompt, draftText);
 
-        // 2. The Opposing Counsel's Attack
         const counselPrompt = `You are a highly aggressive opposing counsel. 
         Read this draft submitted by your opponent. How will you tear it apart? 
         What case law will you use to distinguish their argument? 
@@ -278,20 +330,38 @@ app.post('/api/onus/audit', async (req, res) => {
         const citationText = req.body.citation || req.body.citationText; 
         if (!citationText) return res.status(400).json({ error: 'Citation is required' });
 
-        const systemPrompt = `You are the core AI engine for the "Verity Suite" on Onus Probandi. Execute a 4-stage pipeline: Parse, Canonicalise, Detect, Audit.
-        Check for AI-Generated citations, Unverifiable authorities, Inaccurate metadata, and Ghost Cases.
-        
-        CRITICAL INSTRUCTION: Use your internal training data to verify well-known South African case law. If the citation is a famous, genuine case (e.g., S v Makwanyane, EFF v Speaker), you MUST mark it as "VERIFIED". 
-        
-        If the case looks like an AI hallucination (fake citation patterns, fake judges, wrong year), mark it as "FLAGGED" or "UNVERIFIABLE".
-        
-        Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning here."}`;
+        // THE CHAIN OF VERIFICATION (Database -> Verified API -> DeepSeek)
+        let auditResult = null;
 
-        const rawJson = await callDeepSeek(systemPrompt, `Audit this citation: ${citationText}`);
-        
-        let auditResult;
-        try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); }
-        catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
+        // 1. Check Supabase Database
+        if (supabase) {
+            const { data: dbMatch } = await supabase.from('judgments').select('*').ilike('citation', `%${citationText}%`).limit(1);
+            if (dbMatch && dbMatch.length > 0) {
+                auditResult = {
+                    status: "VERIFIED",
+                    parsed_data: { case_name: dbMatch[0].case_name, citation: dbMatch[0].citation },
+                    flags: [],
+                    audit_trail: "Verified against internal Supabase Brain (SAFLII data)."
+                };
+            }
+        }
+
+        // 2. Fallback to AI if not in DB
+        if (!auditResult) {
+            const systemPrompt = `You are the core AI engine for the "Verity Suite" on Onus Probandi. Execute a 4-stage pipeline: Parse, Canonicalise, Detect, Audit.
+            Check for AI-Generated citations, Unverifiable authorities, Inaccurate metadata, and Ghost Cases.
+            
+            CRITICAL INSTRUCTION: Use your internal training data to verify well-known South African case law. If the citation is a famous, genuine case (e.g., S v Makwanyane, EFF v Speaker), you MUST mark it as "VERIFIED". 
+            
+            If the case looks like an AI hallucination (fake citation patterns, fake judges, wrong year), mark it as "FLAGGED" or "UNVERIFIABLE".
+            
+            Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning here."}`;
+
+            const rawJson = await callDeepSeek(systemPrompt, `Audit this citation: ${citationText}`);
+            
+            try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); }
+            catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
+        }
 
         res.status(200).json({ success: true, ...auditResult });
     } catch (error) { res.status(500).json({ error: 'Verity Audit failed', details: error.message }); }
@@ -440,6 +510,7 @@ app.post('/api/onus/check-citation', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Citation check failed', details: error.message }); }
 });
 
+// Upgraded Manual Upload with Chunking
 app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) => {
     try {
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
@@ -455,23 +526,25 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
         else if (ext === 'txt') textContent = req.file.buffer.toString('utf8');
         else return res.status(400).json({ error: 'Unsupported file type.' });
 
-        textContent = textContent.substring(0, 8000);
+        // Chunk the text
+        const chunks = chunkText(textContent);
 
-        const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: textContent });
-        const embedding = embeddingResponse.data[0].embedding;
+        for (const chunk of chunks) {
+            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
+            const embedding = embeddingResponse.data[0].embedding;
 
-        const { data, error } = await supabase.from('judgments').insert([{
-            case_name: req.file.originalname,
-            citation: knowledgeType, 
-            court: knowledgeType,    
-            summary: textContent,    
-            status: 'Good Law',
-            year: new Date().getFullYear(),
-            embedding: embedding 
-        }]).select();
+            await supabase.from('judgments').insert([{
+                case_name: req.file.originalname,
+                citation: knowledgeType, 
+                court: knowledgeType,    
+                summary: chunk,    
+                status: 'Good Law',
+                year: new Date().getFullYear(),
+                embedding: embedding 
+            }]);
+        }
 
-        if (error) throw error;
-        res.status(200).json({ status: 'success', message: `Uploaded to Brain!`, id: data[0].id });
+        res.status(200).json({ status: 'success', message: `Uploaded ${chunks.length} chunks to Brain!` });
     } catch (error) { res.status(500).json({ error: 'Failed to process document', details: error.message }); }
 });
 
@@ -490,23 +563,24 @@ app.post('/api/admin/bulk-upload', upload.single('document'), async (req, res) =
         else if (ext === 'txt') textContent = req.file.buffer.toString('utf8');
         else return res.status(400).json({ error: 'Unsupported file type.' });
 
-        textContent = textContent.substring(0, 8000);
+        const chunks = chunkText(textContent);
 
-        const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: textContent });
-        const embedding = embeddingResponse.data[0].embedding;
+        for (const chunk of chunks) {
+            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
+            const embedding = embeddingResponse.data[0].embedding;
 
-        const { data, error } = await supabase.from('judgments').insert([{
-            case_name: req.file.originalname,
-            citation: knowledgeType, 
-            court: knowledgeType,    
-            summary: textContent,    
-            status: 'Good Law',
-            year: new Date().getFullYear(),
-            embedding: embedding
-        }]).select();
+            await supabase.from('judgments').insert([{
+                case_name: req.file.originalname,
+                citation: knowledgeType, 
+                court: knowledgeType,    
+                summary: chunk,    
+                status: 'Good Law',
+                year: new Date().getFullYear(),
+                embedding: embedding
+            }]);
+        }
 
-        if (error) throw error;
-        res.status(200).json({ status: 'success', message: `Fed to Admin Brain!`, id: data[0].id });
+        res.status(200).json({ status: 'success', message: `Fed ${chunks.length} chunks to Admin Brain!` });
     } catch (error) { res.status(500).json({ error: 'Failed to process document', details: error.message }); }
 });
 
