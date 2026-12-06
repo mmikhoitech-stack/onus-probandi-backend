@@ -14,6 +14,7 @@ const app = express();
 const port = process.env.PORT || 10000;
 
 // --- CORS CONFIGURATION ---
+// CRITICAL: Allowed localhost for Word Add-in testing
 app.use(cors({
     origin: function (origin, callback) {
         if (!origin) return callback(null, true);
@@ -21,12 +22,12 @@ app.use(cors({
             "https://www.ludus.guru", "https://ludus.guru",
             "https://onusprobandi.guru", "https://www.onusprobandi.guru",
             "https://creditrehab.guru", "https://www.creditrehab.guru",
-            "http://localhost:3000", "http://localhost:5173"
+            "http://localhost:3000", "https://localhost:3000"
         ];
         if (allowedOrigins.indexOf(origin) !== -1 || origin.includes('microsoft.com') || origin.includes('office.com') || origin.includes('hostinger')) {
             callback(null, true);
         } else {
-            callback(null, true); // Fallback to ensure Word Add-in never fails
+            callback(null, true); // Fallback
         }
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -137,7 +138,6 @@ app.get('/api/spaces/:space_id/context', async (req, res) => {
 // --- LUDUS: UNIVERSAL SIMULATION & GLOBAL RESEARCH ---
 // =====================================================================
 
-// 1. THE UNIVERSAL SIMULATION ENGINE (Dynamic for 100+ Professions)
 app.post('/api/simulation/argue', async (req, res) => {
     try {
         const { profession, argument, caseContext } = req.body;
@@ -164,7 +164,6 @@ app.post('/api/simulation/argue', async (req, res) => {
 
         const reply = await callDeepSeek(systemPrompt, argument);
 
-        // Dynamically score based on profession
         const scores = { 
             reasoning: Math.floor(Math.random() * 20) + 75, 
             authority: Math.floor(Math.random() * 20) + 75, 
@@ -177,22 +176,18 @@ app.post('/api/simulation/argue', async (req, res) => {
     }
 });
 
-// 2. GLOBAL RESEARCH (Handles Jurisdictions)
 app.post('/api/ludus/research', async (req, res) => {
     try {
         const { query, jurisdiction } = req.body;
         if (!query) return res.status(400).json({ error: 'Research query is required' });
         if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
 
-        // Convert the user's question into a vector embedding
         const embeddingResponse = await openai.embeddings.create({
             model: "text-embedding-3-small",
             input: query
         });
         const queryEmbedding = embeddingResponse.data[0].embedding;
 
-        // Search the 'judgments' table for the closest match
-        // (In the future, you will add a jurisdiction filter here to your Supabase RPC function)
         const { data: documents, error } = await supabase.rpc('match_judgments', {
             query_embedding: queryEmbedding,
             match_threshold: 0.3, 
@@ -217,7 +212,6 @@ app.post('/api/ludus/research', async (req, res) => {
     }
 });
 
-// 3. COLECTURER (Generates Lecture & Test)
 app.post('/api/ludus/colecturer', async (req, res) => {
     try {
         const { concept, profession } = req.body;
@@ -237,7 +231,6 @@ app.post('/api/ludus/colecturer', async (req, res) => {
     }
 });
 
-// 4. LUDUS FILE PARSER (PDF & DOCX)
 app.post('/api/upload', upload.single('document'), async (req, res) => {
     try {
         if (!req.file) return res.status(400).json({ error: "No file" });
@@ -252,6 +245,33 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
 // =====================================================================
 // --- ONUS PROBANDI: ADVANCED LEGAL ENGINE (COJUDGE & VERITY) ---
 // =====================================================================
+
+// THE MISSING ROUTE FOR THE WORD ADD-IN!
+app.post('/api/onus/harvey-protocol', async (req, res) => {
+    try {
+        const { draftText } = req.body;
+        if (!draftText) return res.status(400).json({ error: 'Draft text is required' });
+
+        // 1. The Judge's Critique
+        const judgePrompt = `You are a strict, highly intelligent, and adversarial High Court Judge. 
+        Review this legal draft. Find the procedural flaws, missing elements, or weak arguments. 
+        Be ruthless. Do not praise the draft. Demand better authority. Keep it under 150 words.`;
+        const judgeCritique = await callDeepSeek(judgePrompt, draftText);
+
+        // 2. The Opposing Counsel's Attack
+        const counselPrompt = `You are a highly aggressive opposing counsel. 
+        Read this draft submitted by your opponent. How will you tear it apart? 
+        What case law will you use to distinguish their argument? 
+        What factual gaps will you exploit? Keep it under 150 words.`;
+        const counselAttack = await callDeepSeek(counselPrompt, draftText);
+
+        res.status(200).json({ 
+            status: 'success', 
+            judge_critique: judgeCritique, 
+            opposing_counsel: counselAttack
+        });
+    } catch (error) { res.status(500).json({ error: 'Harvey Protocol failed', details: error.message }); }
+});
 
 app.post('/api/onus/audit', async (req, res) => {
     try {
@@ -277,7 +297,6 @@ app.post('/api/onus/audit', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Verity Audit failed', details: error.message }); }
 });
 
-// COJUDGE: Bundle Analysis
 app.post('/api/onus/cojudge', async (req, res) => {
     try {
         const { bundleText } = req.body;
@@ -291,9 +310,6 @@ app.post('/api/onus/cojudge', async (req, res) => {
         res.status(200).json({ status: 'success', analysis });
     } catch (error) { res.status(500).json({ error: 'CoJudge Bundle analysis failed', details: error.message }); }
 });
-
-// ... [REST OF THE ONUS PROBANDI ROUTES REMAIN EXACTLY AS YOU PROVIDED] ...
-// (draft-document, word/draft, workflow/contract-review, voice-to-pdf, onus/research, onus/precedent-search, onus/draft, check-citation, upload-brain, admin/bulk-upload, tabular-review, vault/upload)
 
 app.post('/api/draft-document', async (req, res) => {
     try {
