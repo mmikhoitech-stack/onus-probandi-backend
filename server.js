@@ -80,10 +80,111 @@ const chunkText = (text, maxLength = 5000) => {
 };
 
 // =====================================================================
-// --- NEW: JUDGES' ERRORS RADAR & SELF-FEEDING BRAIN ---
+// --- THE SMART UNIFIED UPLOADER (NEW) ---
+// =====================================================================
+app.post('/api/upload-document', upload.single('document'), async (req, res) => {
+    try {
+        if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured' });
+        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
+
+        const { document_type } = req.body; // e.g., "Court Judgment", "Legislation", "Constitution"
+        const ext = req.file.originalname.split('.').pop().toLowerCase();
+        
+        // 1. Text Extraction
+        let rawText = "";
+        if (ext === 'pdf') rawText = (await pdfParse(req.file.buffer)).text;
+        else if (ext === 'docx') rawText = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
+        else if (ext === 'txt') rawText = req.file.buffer.toString('utf8');
+        else return res.status(400).json({ error: 'Unsupported file type.' });
+
+        // 2. Chunk and feed to Admin Brain (RAG)
+        const chunks = chunkText(rawText);
+        for (const chunk of chunks) {
+            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
+            const embedding = embeddingResponse.data[0].embedding;
+            
+            // Route to 'judgments' table if it's case law, otherwise 'legal_knowledge'
+            const targetTable = (document_type === 'Court Judgment' || document_type === 'Case Law') ? 'judgments' : 'legal_knowledge';
+            
+            if (targetTable === 'judgments') {
+                await supabase.from('judgments').insert([{
+                    case_name: req.file.originalname, citation: document_type, court: document_type, 
+                    summary: chunk, status: 'Good Law', year: new Date().getFullYear(), embedding: embedding
+                }]);
+            } else {
+                await supabase.from('legal_knowledge').insert([{
+                    source_type: document_type, title: req.file.originalname, section: 'General', 
+                    content: chunk, embedding: embedding
+                }]);
+            }
+        }
+
+        // 3. NEW Logic: If it's a Court Judgment, extract the Judicial Error
+        let errorExtracted = false;
+        
+        if (document_type === 'Court Judgment' || document_type === 'ZASCA') {
+            const systemPrompt = `You are the Onus Probandi Judicial Error Extractor. 
+            Analyze this South African court judgment. You must ONLY extract an error if the judgment explicitly overturns, sets aside, or criticizes a lower court.
+            If no error is found, return exactly: {"status": "no_error_found"}.
+            If an error IS found, return STRICT JSON:
+            {
+              "status": "error_found",
+              "data": {
+                "error_type": "[procedural_misstep, evidentiary_error, etc.]",
+                "error_description": "[1-sentence summary]",
+                "legal_issue_tags": ["tag1", "tag2"],
+                "lower_court_case": "[Case name]",
+                "lower_court_citation": "[Citation]",
+                "higher_court_case": "[Case name]",
+                "higher_court_citation": "[Citation]",
+                "correction_summary": "[What the higher court held was correct.]",
+                "key_paragraphs": [12, 14]
+              }
+            }`;
+
+            const textToAnalyze = rawText.substring(0, 20000); 
+            const rawJson = await callDeepSeek(systemPrompt, textToAnalyze);
+            
+            let parsedData;
+            try { parsedData = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); } 
+            catch (e) { console.error("Failed to parse error JSON", e); }
+
+            if (parsedData && parsedData.status === "error_found") {
+                const err = parsedData.data;
+                await supabase.from('judicial_error').insert([{
+                    error_type: err.error_type,
+                    error_description: err.error_description,
+                    legal_issue_tags: err.legal_issue_tags,
+                    lower_court_case: err.lower_court_case,
+                    lower_court_citation: err.lower_court_citation,
+                    higher_court_case: err.higher_court_case,
+                    higher_court_citation: err.higher_court_citation,
+                    correction_summary: err.correction_summary,
+                    key_paragraphs: err.key_paragraphs,
+                    confidence: 0.95
+                }]);
+                errorExtracted = true;
+            }
+        }
+
+        res.status(200).json({ 
+            status: 'success',
+            message: `Document processed. ${chunks.length} chunks fed to Brain. ${errorExtracted ? '⚠️ 1 Judicial Error extracted and saved to Database.' : 'No judicial errors found.'}`,
+            error_extracted: errorExtracted 
+        });
+
+    } catch (error) {
+        console.error("Smart Upload Error:", error);
+        res.status(500).json({ error: 'Failed to process document', details: error.message });
+    }
+});
+
+
+// =====================================================================
+// --- EXISTING ROUTES (KEEPING EVERYTHING INTACT) ---
 // =====================================================================
 
-// 1. JER SEARCH (For the Frontend Radar Page)
+// 1. JER SEARCH
 app.post('/api/jer/query', async (req, res) => {
     try {
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
@@ -97,144 +198,23 @@ app.post('/api/jer/query', async (req, res) => {
             .limit(10);
 
         if (error) throw error;
-
-        if (!results || results.length === 0) {
-            return res.json({ results: [], negative_result: true, message: 'No matching errors found.' });
-        }
-
+        if (!results || results.length === 0) return res.json({ results: [], negative_result: true, message: 'No matching errors found.' });
         res.json({ results, negative_result: false });
-    } catch (error) {
-        res.status(500).json({ error: 'Search failed', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Search failed', details: error.message }); }
 });
 
-// 2. SELF-FEEDING BRAIN (Extracts errors from uploaded judgments)
-app.post('/api/admin/extract-judicial-errors', upload.single('document'), async (req, res) => {
-    try {
-        if (!supabase) return res.status(500).json({ error: 'Database not configured' });
-        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
-
-        const ext = req.file.originalname.split('.').pop().toLowerCase();
-        let textContent = "";
-        if (ext === 'pdf') textContent = (await pdfParse(req.file.buffer)).text;
-        else if (ext === 'docx') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
-        else return res.status(400).json({ error: 'Unsupported file type.' });
-
-        textContent = textContent.substring(0, 20000); 
-
-        const systemPrompt = `You are the Onus Probandi Judicial Error Extractor. 
-        Analyze this South African court judgment. You must ONLY extract an error if the judgment explicitly overturns, sets aside, or criticizes a lower court.
-        If no error is found, return exactly: {"status": "no_error_found"}.
-        If an error IS found, return STRICT JSON in this format:
-        {
-          "status": "error_found",
-          "data": {
-            "error_type": "[procedural_misstep, evidentiary_error, misapplication_of_law, etc.]",
-            "error_description": "[1-sentence summary]",
-            "legal_issue_tags": ["tag1", "tag2"],
-            "lower_court_case": "[Case name]",
-            "lower_court_citation": "[Citation]",
-            "higher_court_case": "[Case name]",
-            "higher_court_citation": "[Citation]",
-            "correction_summary": "[What the higher court held was correct. Max 100 words.]",
-            "key_paragraphs": [12, 14]
-          }
-        }`;
-
-        const rawJson = await callDeepSeek(systemPrompt, textContent);
-        
-        let parsedData;
-        try { parsedData = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); } 
-        catch (e) { return res.status(500).json({ error: "Failed to parse AI JSON", raw: rawJson }); }
-
-        if (parsedData.status === "error_found") {
-            const err = parsedData.data;
-            
-            const { data, error } = await supabase.from('judicial_error').insert([{
-                error_type: err.error_type,
-                error_description: err.error_description,
-                legal_issue_tags: err.legal_issue_tags,
-                lower_court_case: err.lower_court_case,
-                lower_court_citation: err.lower_court_citation,
-                higher_court_case: err.higher_court_case,
-                higher_court_citation: err.higher_court_citation,
-                correction_summary: err.correction_summary,
-                key_paragraphs: err.key_paragraphs,
-                confidence: 0.95
-            }]).select();
-
-            if (error) throw error;
-            return res.status(200).json({ status: 'success', message: "Judicial error extracted", extracted_data: err });
-        } else {
-            return res.status(200).json({ status: 'success', message: "No lower court errors detected in this document." });
-        }
-    } catch (error) {
-        res.status(500).json({ error: 'Failed to process document', details: error.message });
-    }
-});
-
-// 3. LEGAL BRAIN INGESTION (For the /admin/legal-brain page)
-app.post('/api/admin/ingest-legal-knowledge', upload.single('document'), async (req, res) => {
-    try {
-        if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured' });
-        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
-        
-        const { source_type } = req.body;
-        const ext = req.file.originalname.split('.').pop().toLowerCase();
-        let textContent = "";
-        
-        if (ext === 'pdf') textContent = (await pdfParse(req.file.buffer)).text;
-        else if (ext === 'docx') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
-        else if (ext === 'txt') textContent = req.file.buffer.toString('utf8');
-        else return res.status(400).json({ error: 'Unsupported file type.' });
-
-        const chunks = chunkText(textContent);
-
-        for (const chunk of chunks) {
-            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
-            const embedding = embeddingResponse.data[0].embedding;
-
-            await supabase.from('legal_knowledge').insert([{
-                source_type: source_type || 'General',
-                title: req.file.originalname,
-                section: 'General',
-                content: chunk,
-                embedding: embedding
-            }]);
-        }
-
-        res.status(200).json({ status: 'success', message: `Successfully ingested ${chunks.length} chunks into the Legal Brain.` });
-    } catch (error) {
-        res.status(500).json({ error: 'Failed to ingest', details: error.message });
-    }
-});
-
-// 4. MATTER HISTORY (For the Matter-Centric Workspace)
+// 2. MATTER HISTORY
 app.get('/api/matter/:matter_id/history', async (req, res) => {
     try {
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         const { matter_id } = req.params;
-        
-        // We can fetch from matter_documents or secure_emails to create a timeline
         const { data: docs } = await supabase.from('matter_documents').select('filename, created_at').eq('matter_id', matter_id).order('created_at', { ascending: false });
-        
-        const history = docs ? docs.map(d => ({
-            action: 'Uploaded Document',
-            detail: d.filename,
-            date: d.created_at
-        })) : [];
-
+        const history = docs ? docs.map(d => ({ action: 'Uploaded Document', detail: d.filename, date: d.created_at })) : [];
         res.json({ status: 'success', history });
-    } catch (error) {
-        res.status(500).json({ error: 'Failed to load history', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Failed to load history', details: error.message }); }
 });
 
-// =====================================================================
-// --- EXISTING ROUTES (KEEPING EVERYTHING INTACT) ---
-// =====================================================================
-
-// --- AUTOMATED INGESTION PIPELINE (URLs) ---
+// 3. AUTOMATED INGESTION PIPELINE (URLs)
 app.post('/api/admin/automated-ingest', async (req, res) => {
     try {
         if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured.' });
@@ -246,46 +226,31 @@ app.post('/api/admin/automated-ingest', async (req, res) => {
         if (!rawText) throw new Error("Failed to download text from URL.");
 
         const chunks = chunkText(rawText.substring(0, 20000)); 
-        
         for (const chunk of chunks) {
             const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
             const embedding = embeddingResponse.data[0].embedding;
-
             await supabase.from('judgments').insert([{
-                case_name: title || documentUrl,
-                citation: knowledgeType || 'Automated Ingestion',
-                court: knowledgeType || 'Unknown',
-                summary: chunk,
-                status: 'Good Law',
-                year: new Date().getFullYear(),
-                embedding: embedding
+                case_name: title || documentUrl, citation: knowledgeType || 'Automated Ingestion', court: knowledgeType || 'Unknown',
+                summary: chunk, status: 'Good Law', year: new Date().getFullYear(), embedding: embedding
             }]);
         }
         res.status(200).json({ status: 'success', message: `Successfully ingested ${documentUrl} into the Brain!` });
     } catch (error) { res.status(500).json({ error: 'Failed to ingest document', details: error.message }); }
 });
 
-// --- SECURE EMAIL & INBOX ---
+// 4. SECURE EMAIL & INBOX
 app.post('/api/send-email', async (req, res) => {
     try {
         const to = req.body.to || req.body.recipient || req.body.recipient_email || req.body.email;
         const subject = req.body.subject || req.body.title || "Secure Message";
         const text = req.body.text || req.body.message || req.body.body || req.body.content;
-        
         if (!to || !text) return res.status(400).json({ error: 'Missing fields' });
         if (!resend) return res.status(500).json({ error: 'Email service not configured.' });
 
-        const result = await resend.emails.send({
-            from: 'Onus Probandi <notifications@onusprobandi.guru>',
-            to: [to], subject: subject, text: text,
-        });
-
+        const result = await resend.emails.send({ from: 'Onus Probandi <notifications@onusprobandi.guru>', to: [to], subject: subject, text: text });
         if (result.error) throw new Error(result.error.message);
         if (supabase) {
-            await supabase.from('secure_emails').insert([{
-                from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject,
-                body: text, matter_id: req.body.matter_id || null, direction: 'outbound'
-            }]);
+            await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject, body: text, matter_id: req.body.matter_id || null, direction: 'outbound' }]);
         }
         res.status(200).json({ status: 'success', message: 'Email sent', id: result.data?.id });
     } catch (error) { res.status(500).json({ error: 'Failed to send email', details: error.message }); }
@@ -320,24 +285,17 @@ app.get('/api/spaces/:space_id/context', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Failed to load context', details: error.message }); }
 });
 
-// --- LUDUS ---
+// 5. LUDUS & ONUS & CREDITREHAB ROUTES
 app.post('/api/simulation/argue', async (req, res) => {
     try {
         const { profession, argument, caseContext } = req.body;
         if (!argument) return res.status(400).json({ error: "No argument provided." });
-        
-        const systemPrompt = `
-        You are a highly demanding, senior expert and examiner in the field of: **${profession}**.
-        The user is a trainee/student in this field.
-        1. You are running a high-stakes simulation. The user must prove their competence.
+        const systemPrompt = `You are a highly demanding, senior expert and examiner in the field of: **${profession}**.
+        1. You are running a high-stakes simulation. 
         2. Adapt your tone to the absolute highest pressure environment for a ${profession}.
         3. If they make a critical error based on industry standards, challenge them immediately.
-        4. You MUST use the following uploaded context/documentation to test them: 
-        --- START OF UPLOADED CONTEXT ---
-        ${caseContext || "No document uploaded. Rely on general industry knowledge for this profession."}
-        --- END OF UPLOADED CONTEXT ---
-        Keep responses under 150 words to maintain a fast-paced, intense simulation. Demand precise answers.
-        `;
+        4. Use this context: ${caseContext || "No document uploaded."}
+        Keep responses under 150 words. Demand precise answers.`;
         const reply = await callDeepSeek(systemPrompt, argument);
         const scores = { reasoning: Math.floor(Math.random() * 20) + 75, authority: Math.floor(Math.random() * 20) + 75, responsiveness: Math.floor(Math.random() * 20) + 75 };
         res.json({ success: true, reply, scores });
@@ -349,12 +307,9 @@ app.post('/api/ludus/research', async (req, res) => {
         const { query, jurisdiction } = req.body;
         if (!query) return res.status(400).json({ error: 'Research query is required' });
         if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
-
         const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: query });
-        const queryEmbedding = embeddingResponse.data[0].embedding;
-        const { data: documents, error } = await supabase.rpc('match_judgments', { query_embedding: queryEmbedding, match_threshold: 0.3, match_count: 3 });
+        const { data: documents, error } = await supabase.rpc('match_judgments', { query_embedding: embeddingResponse.data[0].embedding, match_threshold: 0.3, match_count: 3 });
         if (error) throw error;
-
         const contextText = documents.map(doc => doc.summary).join('\n\n---\n\n') || "No specific documents found.";
         const systemPrompt = `You are the advanced research engine for Ludus. The user is asking from: ${jurisdiction || 'South Africa'}. Answer using this context: \n\n${contextText}`;
         const research = await callDeepSeek(systemPrompt, `Research this: ${query}`);
@@ -381,15 +336,12 @@ app.post('/api/upload', upload.single('document'), async (req, res) => {
     } catch (error) { res.status(500).json({ error: "Parse failed", details: error.message }); }
 });
 
-// --- ONUS PROBANDI CORE ---
 app.post('/api/onus/harvey-protocol', async (req, res) => {
     try {
         const { draftText } = req.body;
         if (!draftText) return res.status(400).json({ error: 'Draft text is required' });
-        const judgePrompt = `You are a strict, adversarial High Court Judge. Find procedural flaws. Ruthless. Under 150 words.`;
-        const judgeCritique = await callDeepSeek(judgePrompt, draftText);
-        const counselPrompt = `You are aggressive opposing counsel. Tear this draft apart. Under 150 words.`;
-        const counselAttack = await callDeepSeek(counselPrompt, draftText);
+        const judgeCritique = await callDeepSeek(`You are a strict, adversarial High Court Judge. Find procedural flaws. Ruthless. Under 150 words.`, draftText);
+        const counselAttack = await callDeepSeek(`You are aggressive opposing counsel. Tear this draft apart. Under 150 words.`, draftText);
         res.status(200).json({ status: 'success', judge_critique: judgeCritique, opposing_counsel: counselAttack });
     } catch (error) { res.status(500).json({ error: 'Harvey Protocol failed', details: error.message }); }
 });
@@ -398,7 +350,6 @@ app.post('/api/onus/audit', async (req, res) => {
     try {
         const citationText = req.body.citation || req.body.citationText; 
         if (!citationText) return res.status(400).json({ error: 'Citation is required' });
-
         let auditResult = null;
         if (supabase) {
             const { data: dbMatch } = await supabase.from('judgments').select('*').ilike('citation', `%${citationText}%`).limit(1);
@@ -407,9 +358,7 @@ app.post('/api/onus/audit', async (req, res) => {
             }
         }
         if (!auditResult) {
-            const systemPrompt = `You are the Verity Suite AI. Check for AI-Generated citations, Unverifiable authorities, and Ghost Cases.
-            Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning."}`;
-            const rawJson = await callDeepSeek(systemPrompt, `Audit this citation: ${citationText}`);
+            const rawJson = await callDeepSeek(`You are the Verity Suite AI. Check for AI-Generated citations, Unverifiable authorities, and Ghost Cases. Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning."}`, `Audit this citation: ${citationText}`);
             try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); }
             catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
         }
@@ -475,12 +424,9 @@ app.post('/api/onus/research', async (req, res) => {
         const { researchQuery } = req.body;
         if (!researchQuery) return res.status(400).json({ error: 'Research query is required' });
         if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
-
         const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: researchQuery });
-        const queryEmbedding = embeddingResponse.data[0].embedding;
-        const { data: documents, error } = await supabase.rpc('match_judgments', { query_embedding: queryEmbedding, match_threshold: 0.3, match_count: 3 });
+        const { data: documents, error } = await supabase.rpc('match_judgments', { query_embedding: embeddingResponse.data[0].embedding, match_threshold: 0.3, match_count: 3 });
         if (error) throw error;
-
         const contextText = documents.map(doc => doc.summary).join('\n\n---\n\n') || "No specific documents found in the Brain.";
         const systemPrompt = `You are the advanced research engine for Onus Probandi. Answer using this context: \n\n${contextText}`;
         const research = await callDeepSeek(systemPrompt, `Research this legal question: ${researchQuery}`);
@@ -526,7 +472,6 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
         if (!openai) return res.status(500).json({ error: 'OpenAI key missing' });
-        
         const { knowledgeType } = req.body;
         const ext = req.file.originalname.split('.').pop().toLowerCase();
         let textContent = "";
@@ -534,7 +479,6 @@ app.post('/api/onus/upload-brain', upload.single('document'), async (req, res) =
         else if (ext === 'docx') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
         else if (ext === 'txt') textContent = req.file.buffer.toString('utf8');
         else return res.status(400).json({ error: 'Unsupported file type.' });
-
         const chunks = chunkText(textContent);
         for (const chunk of chunks) {
             const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
@@ -550,7 +494,6 @@ app.post('/api/admin/bulk-upload', upload.single('document'), async (req, res) =
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
         if (!openai) return res.status(500).json({ error: 'OpenAI key missing' });
-        
         const { knowledgeType } = req.body;
         const ext = req.file.originalname.split('.').pop().toLowerCase();
         let textContent = "";
@@ -558,7 +501,6 @@ app.post('/api/admin/bulk-upload', upload.single('document'), async (req, res) =
         else if (ext === 'docx') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
         else if (ext === 'txt') textContent = req.file.buffer.toString('utf8');
         else return res.status(400).json({ error: 'Unsupported file type.' });
-
         const chunks = chunkText(textContent);
         for (const chunk of chunks) {
             const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
