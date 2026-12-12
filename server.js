@@ -1,4 +1,3 @@
-
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
@@ -71,9 +70,9 @@ const chunkText = (text, maxLength = 5000) => {
 };
 
 // =====================================================================
-// --- 1. THE JUDICIAL ERROR EXTRACTOR (ADMIN) ---
+// --- 1. THE JUDICIAL ERROR EXTRACTOR (CATCH-ALL) ---
 // =====================================================================
-app.post('/api/admin/extract-error', upload.single('document'), async (req, res) => {
+const handleExtraction = async (req, res) => {
     try {
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
@@ -128,15 +127,17 @@ app.post('/api/admin/extract-error', upload.single('document'), async (req, res)
         } else {
             return res.status(200).json({ status: 'success', message: 'No judicial errors found.' });
         }
-
     } catch (error) {
         console.error("Extractor Error:", error);
         res.status(500).json({ error: 'Failed to process document', details: error.message });
     }
-});
+};
+
+app.post('/api/admin/extract-error', upload.single('document'), handleExtraction);
+app.post('/api/onus/extract-error', upload.single('document'), handleExtraction);
 
 // =====================================================================
-// --- 2. JER SEARCH (Judges' Errors Radar) ---
+// --- 2. JER SEARCH ---
 // =====================================================================
 app.post('/api/jer/query', async (req, res) => {
     try {
@@ -157,42 +158,68 @@ app.post('/api/jer/query', async (req, res) => {
 });
 
 // =====================================================================
-// --- 3. THE LEGAL BRAIN INGESTION (VECTOR UPLOAD) ---
+// --- 3. THE LEGAL BRAIN INGESTION (UNIVERSAL UPLOADER + CATCH-ALL) ---
 // =====================================================================
-app.post('/api/admin/upload-brain', upload.single('document'), async (req, res) => {
+const handleBrainUpload = async (req, res) => {
     try {
         if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured' });
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
 
-        const { knowledgeType } = req.body; 
+        const knowledgeType = req.body.knowledgeType || req.body.document_type || "General";
         const ext = req.file.originalname.split('.').pop().toLowerCase();
         
         let textContent = "";
-        if (ext === 'pdf') textContent = (await pdfParse(req.file.buffer)).text;
-        else if (ext === 'docx') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
-        else if (ext === 'txt') textContent = req.file.buffer.toString('utf8');
-        else return res.status(400).json({ error: 'Unsupported file type.' });
+
+        try {
+            if (ext === 'pdf') {
+                textContent = (await pdfParse(req.file.buffer)).text;
+            } else if (ext === 'docx' || ext === 'doc') {
+                textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
+            } else {
+                textContent = req.file.buffer.toString('utf8');
+            }
+        } catch (extractionError) {
+            return res.status(400).json({ error: `Could not read the .${ext} file.` });
+        }
+
+        if (!textContent || textContent.trim().length === 0) {
+            return res.status(400).json({ error: 'The document appears to be empty or unreadable.' });
+        }
 
         const chunks = chunkText(textContent);
+        let successCount = 0;
+
         for (const chunk of chunks) {
             const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
             const embedding = embeddingResponse.data[0].embedding;
             
             if (knowledgeType === 'Court Judgment' || knowledgeType === 'Case Law') {
-                await supabase.from('judgments').insert([{
+                const { error } = await supabase.from('judgments').insert([{
                     case_name: req.file.originalname, citation: knowledgeType, court: knowledgeType, 
                     summary: chunk, status: 'Good Law', year: new Date().getFullYear(), embedding: embedding
                 }]);
+                if (!error) successCount++;
             } else {
-                await supabase.from('legal_knowledge').insert([{
+                const { error } = await supabase.from('legal_knowledge').insert([{
                     source_type: knowledgeType, title: req.file.originalname, section: 'General', 
                     content: chunk, embedding: embedding
                 }]);
+                if (!error) successCount++;
             }
         }
-        res.status(200).json({ status: 'success', message: `Successfully fed ${chunks.length} chunks to the Brain!` });
-    } catch (error) { res.status(500).json({ error: 'Failed to process document', details: error.message }); }
-});
+        
+        if (successCount === 0) return res.status(500).json({ error: 'Failed to save to Supabase.' });
+
+        res.status(200).json({ status: 'success', message: `Successfully fed ${successCount} chunks into the Brain!` });
+    } catch (error) { 
+        console.error("Brain Upload Error:", error);
+        res.status(500).json({ error: 'Failed to process document', details: error.message }); 
+    }
+};
+
+app.post('/api/admin/upload-brain', upload.single('document'), handleBrainUpload);
+app.post('/api/onus/upload-brain', upload.single('document'), handleBrainUpload);
+app.post('/api/upload-brain', upload.single('document'), handleBrainUpload);
 
 // =====================================================================
 // --- 4. ONUS PROBANDI: VERITY AUDIT (VECTOR SEARCH) ---
@@ -326,7 +353,6 @@ app.post('/api/onus/cojudge', async (req, res) => {
 app.post('/api/dispute/draft', async (req, res) => {
     const { suite, userData } = req.body;
     try {
-        // Basic handler for all 25 suites
         res.json({ status: "success", suite: suite, data: userData }); 
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
