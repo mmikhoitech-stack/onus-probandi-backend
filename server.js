@@ -13,19 +13,9 @@ const { Readable } = require('stream');
 const app = express();
 const port = process.env.PORT || 10000;
 
-// --- CORS CONFIGURATION ---
-app.use(cors({
-    origin: function (origin, callback) {
-        if (!origin) return callback(null, true);
-        callback(null, true); // Allow all for launch
-    },
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"]
-}));
-
+app.use(cors({ origin: true }));
 app.use(express.json({ limit: '50mb' }));
 
-// --- SETUP CLIENTS ---
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY
@@ -33,7 +23,6 @@ const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY
     : null;
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
 
-// --- HELPER: DEEPSEEK API CALLER ---
 const callDeepSeek = async (systemPrompt, userPrompt) => {
     try {
         const response = await fetch('https://api.deepseek.com/chat/completions', {
@@ -44,23 +33,16 @@ const callDeepSeek = async (systemPrompt, userPrompt) => {
             },
             body: JSON.stringify({
                 model: "deepseek-chat",
-                messages: [
-                    { role: "system", content: systemPrompt },
-                    { role: "user", content: userPrompt }
-                ],
+                messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
                 temperature: 0.2
             })
         });
         const data = await response.json();
         if (data.error) throw new Error(data.error.message);
         return data.choices[0].message.content;
-    } catch (error) {
-        console.error("DeepSeek Error:", error);
-        throw error;
-    }
+    } catch (error) { console.error("DeepSeek Error:", error); throw error; }
 };
 
-// --- HELPER: TEXT CHUNKING ---
 const chunkText = (text, maxLength = 5000) => {
     const chunks = [];
     for (let i = 0; i < text.length; i += maxLength) {
@@ -70,7 +52,7 @@ const chunkText = (text, maxLength = 5000) => {
 };
 
 // =====================================================================
-// --- 1. THE JUDICIAL ERROR EXTRACTOR (CATCH-ALL) ---
+// --- 1. JUDICIAL ERROR EXTRACTOR (CATCH-ALL) ---
 // =====================================================================
 const handleExtraction = async (req, res) => {
     try {
@@ -84,7 +66,7 @@ const handleExtraction = async (req, res) => {
         else return res.status(400).json({ error: 'Unsupported file type.' });
 
         const systemPrompt = `You are the Onus Probandi Judicial Error Extractor. 
-        Analyze this South African court judgment. You must ONLY extract an error if the judgment explicitly overturns, sets aside, or criticizes a lower court.
+        Analyze this South African court judgment. Extract an error ONLY if the judgment explicitly overturns, sets aside, or criticizes a lower court.
         If no error is found, return exactly: {"status": "no_error_found"}.
         If an error IS found, return STRICT JSON:
         {
@@ -107,7 +89,7 @@ const handleExtraction = async (req, res) => {
         
         let parsedData;
         try { parsedData = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); } 
-        catch (e) { console.error("Failed to parse error JSON", e); return res.status(500).json({ error: "AI returned invalid JSON format." }); }
+        catch (e) { return res.status(500).json({ error: "AI returned invalid JSON format." }); }
 
         if (parsedData && parsedData.status === "error_found") {
             const err = parsedData.data;
@@ -127,10 +109,7 @@ const handleExtraction = async (req, res) => {
         } else {
             return res.status(200).json({ status: 'success', message: 'No judicial errors found.' });
         }
-    } catch (error) {
-        console.error("Extractor Error:", error);
-        res.status(500).json({ error: 'Failed to process document', details: error.message });
-    }
+    } catch (error) { res.status(500).json({ error: 'Failed to process document', details: error.message }); }
 };
 
 app.post('/api/admin/extract-error', upload.single('document'), handleExtraction);
@@ -141,7 +120,6 @@ app.post('/api/onus/extract-error', upload.single('document'), handleExtraction)
 // =====================================================================
 app.post('/api/jer/query', async (req, res) => {
     try {
-        if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         const { query_text } = req.body;
         if (!query_text) return res.status(400).json({ error: 'Query text is required' });
 
@@ -158,33 +136,27 @@ app.post('/api/jer/query', async (req, res) => {
 });
 
 // =====================================================================
-// --- 3. THE LEGAL BRAIN INGESTION (UNIVERSAL UPLOADER + CATCH-ALL) ---
+// --- 3. THE LEGAL BRAIN INGESTION (CATCH-ALL) ---
 // =====================================================================
 const handleBrainUpload = async (req, res) => {
     try {
         if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured' });
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
 
-        const knowledgeType = req.body.knowledgeType || req.body.document_type || "General";
+        const knowledgeType = req.body.knowledgeType || req.body.document_type || req.body.documentType || "General";
         const ext = req.file.originalname.split('.').pop().toLowerCase();
         
         let textContent = "";
 
         try {
-            if (ext === 'pdf') {
-                textContent = (await pdfParse(req.file.buffer)).text;
-            } else if (ext === 'docx' || ext === 'doc') {
-                textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
-            } else {
-                textContent = req.file.buffer.toString('utf8');
-            }
+            if (ext === 'pdf') textContent = (await pdfParse(req.file.buffer)).text;
+            else if (ext === 'docx' || ext === 'doc') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
+            else textContent = req.file.buffer.toString('utf8');
         } catch (extractionError) {
             return res.status(400).json({ error: `Could not read the .${ext} file.` });
         }
 
-        if (!textContent || textContent.trim().length === 0) {
-            return res.status(400).json({ error: 'The document appears to be empty or unreadable.' });
-        }
+        if (!textContent || textContent.trim().length === 0) return res.status(400).json({ error: 'The document appears to be empty.' });
 
         const chunks = chunkText(textContent);
         let successCount = 0;
@@ -209,17 +181,14 @@ const handleBrainUpload = async (req, res) => {
         }
         
         if (successCount === 0) return res.status(500).json({ error: 'Failed to save to Supabase.' });
-
         res.status(200).json({ status: 'success', message: `Successfully fed ${successCount} chunks into the Brain!` });
-    } catch (error) { 
-        console.error("Brain Upload Error:", error);
-        res.status(500).json({ error: 'Failed to process document', details: error.message }); 
-    }
+    } catch (error) { res.status(500).json({ error: 'Failed to process document', details: error.message }); }
 };
 
 app.post('/api/admin/upload-brain', upload.single('document'), handleBrainUpload);
 app.post('/api/onus/upload-brain', upload.single('document'), handleBrainUpload);
 app.post('/api/upload-brain', upload.single('document'), handleBrainUpload);
+app.post('/api/upload-document', upload.single('document'), handleBrainUpload);
 
 // =====================================================================
 // --- 4. ONUS PROBANDI: VERITY AUDIT (VECTOR SEARCH) ---
@@ -229,15 +198,11 @@ app.post('/api/onus/audit', async (req, res) => {
         const citationText = req.body.citation || req.body.citationText; 
         if (!citationText) return res.status(400).json({ error: 'Citation is required' });
         
-        if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
-
         const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: citationText });
         const queryEmbedding = embeddingResponse.data[0].embedding;
 
         const { data: matchedDocs, error: searchError } = await supabase.rpc('match_judgments', { 
-            query_embedding: queryEmbedding, 
-            match_threshold: 0.3, 
-            match_count: 1 
+            query_embedding: queryEmbedding, match_threshold: 0.3, match_count: 1 
         });
 
         if (searchError) throw searchError;
@@ -246,9 +211,7 @@ app.post('/api/onus/audit', async (req, res) => {
         if (matchedDocs && matchedDocs.length > 0) {
             const match = matchedDocs[0];
             auditResult = { 
-                status: "VERIFIED", 
-                parsed_data: { case_name: match.case_name, citation: citationText }, 
-                flags: [], 
+                status: "VERIFIED", parsed_data: { case_name: match.case_name, citation: citationText }, flags: [], 
                 audit_trail: `Verified against internal Brain (${match.case_name}). Similarity: ${match.similarity.toFixed(2)}` 
             };
         } else {
@@ -261,13 +224,12 @@ app.post('/api/onus/audit', async (req, res) => {
 });
 
 // =====================================================================
-// --- 5. LUDUS RESEARCH & SIMULATION (VECTOR SEARCH) ---
+// --- 5. LUDUS RESEARCH & SIMULATION ---
 // =====================================================================
 app.post('/api/ludus/research', async (req, res) => {
     try {
         const { query, jurisdiction } = req.body;
         if (!query) return res.status(400).json({ error: 'Research query is required' });
-        if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
 
         const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: query });
         const { data: documents, error } = await supabase.rpc('match_judgments', { query_embedding: embeddingResponse.data[0].embedding, match_threshold: 0.3, match_count: 3 });
@@ -293,28 +255,23 @@ app.post('/api/simulation/argue', async (req, res) => {
 });
 
 // =====================================================================
-// --- 6. REMAINING EXISTING ROUTES (EMAIL, VOICE, PDF, COJUDGE) ---
+// --- 6. REMAINING ROUTES ---
 // =====================================================================
-
 app.post('/api/send-email', async (req, res) => {
     try {
         const to = req.body.to || req.body.recipient || req.body.recipient_email || req.body.email;
         const subject = req.body.subject || req.body.title || "Secure Message";
         const text = req.body.text || req.body.message || req.body.body || req.body.content;
-        if (!to || !text) return res.status(400).json({ error: 'Missing fields' });
-        if (!resend) return res.status(500).json({ error: 'Email service not configured.' });
+        if (!to || !text || !resend) return res.status(400).json({ error: 'Missing fields or Resend not configured' });
 
         const result = await resend.emails.send({ from: 'Onus Probandi <notifications@onusprobandi.guru>', to: [to], subject: subject, text: text });
         if (result.error) throw new Error(result.error.message);
-        if (supabase) {
-            await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject, body: text, matter_id: req.body.matter_id || null, direction: 'outbound' }]);
-        }
+        if (supabase) await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: subject, body: text, matter_id: req.body.matter_id || null, direction: 'outbound' }]);
         res.status(200).json({ status: 'success', message: 'Email sent', id: result.data?.id });
     } catch (error) { res.status(500).json({ error: 'Failed to send email', details: error.message }); }
 });
 
 app.get('/api/inbox', async (req, res) => {
-    if (!supabase) return res.status(500).json({ error: 'Database not configured' });
     try {
         const { data, error } = await supabase.from('secure_emails').select('*').eq('to_email', req.query.email).order('created_at', { ascending: false });
         if (error) throw error;
@@ -349,15 +306,10 @@ app.post('/api/onus/cojudge', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'CoJudge Bundle analysis failed', details: error.message }); }
 });
 
-// --- CREDITREHAB MASTER ROUTER (25 SUITES) ---
 app.post('/api/dispute/draft', async (req, res) => {
     const { suite, userData } = req.body;
-    try {
-        res.json({ status: "success", suite: suite, data: userData }); 
-    } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
+    try { res.json({ status: "success", suite: suite, data: userData }); } 
+    catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
-// --- START SERVER ---
-app.listen(port, () => {
-    console.log(`Master Backend is LIVE on port ${port}`);
-});
+app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port}`); });
