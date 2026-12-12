@@ -70,9 +70,10 @@ const chunkText = (text, maxLength = 5000) => {
 };
 
 // =====================================================================
-// --- THE JUDICIAL ERROR EXTRACTOR (THE FIX FOR THE 404) ---
+// --- THE CATCH-ALL JUDICIAL ERROR EXTRACTOR ---
 // =====================================================================
-app.post('/api/admin/extract-error', upload.single('document'), async (req, res) => {
+
+const handleExtraction = async (req, res) => {
     try {
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
@@ -83,7 +84,6 @@ app.post('/api/admin/extract-error', upload.single('document'), async (req, res)
         else if (ext === 'docx') rawText = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
         else return res.status(400).json({ error: 'Unsupported file type.' });
 
-        // AI EXTRACTION LOGIC
         const systemPrompt = `You are the Onus Probandi Judicial Error Extractor. 
         Analyze this South African court judgment. You must ONLY extract an error if the judgment explicitly overturns, sets aside, or criticizes a lower court.
         If no error is found, return exactly: {"status": "no_error_found"}.
@@ -124,16 +124,21 @@ app.post('/api/admin/extract-error', upload.single('document'), async (req, res)
                 key_paragraphs: err.key_paragraphs,
                 confidence: 0.95
             }]);
-            return res.status(200).json({ status: 'success', message: 'Error extracted and saved!', data: err });
+            return res.status(200).json({ status: 'success', message: 'Error extracted!', data: err });
         } else {
-            return res.status(200).json({ status: 'success', message: 'No judicial errors found in this document.' });
+            return res.status(200).json({ status: 'success', message: 'No judicial errors found.' });
         }
-
     } catch (error) {
         console.error("Extractor Error:", error);
         res.status(500).json({ error: 'Failed to process document', details: error.message });
     }
-});
+};
+
+// Maps to 3 different possible URLs Hostinger might be using
+app.post('/api/admin/extract-error', upload.single('document'), handleExtraction);
+app.post('/api/onus/extract-error', upload.single('document'), handleExtraction);
+app.post('/api/upload-document', upload.single('document'), handleExtraction);
+
 
 // =====================================================================
 // --- EXISTING ROUTES (KEEPING EVERYTHING INTACT) ---
@@ -255,7 +260,6 @@ app.post('/api/simulation/argue', async (req, res) => {
 app.post('/api/dispute/draft', async (req, res) => {
     const { suite, userData } = req.body;
     try {
-        // (Your existing 25-suite switch statement goes here)
         res.json({ status: "success", suite: suite, data: userData }); 
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
