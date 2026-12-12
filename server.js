@@ -312,4 +312,42 @@ app.post('/api/dispute/draft', async (req, res) => {
     catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
 
+// =====================================================================
+// --- 7. THE MISSING ROUTE: JUDGES' CHAMBERS ---
+// =====================================================================
+const handleJudgeDraft = async (req, res) => {
+    try {
+        const { judgeNotes, advocateA_Heads, advocateB_Heads, language, courtLevel } = req.body;
+        
+        if (!judgeNotes) return res.status(400).json({ error: 'Judge notes are required' });
+
+        const systemPrompt = `You are assisting a South African ${courtLevel || 'High Court'} Judge. 
+        Draft a formal judgment based on the provided notes and Heads of Argument. 
+        
+        Structure the judgment as follows:
+        1. Introduction (Parties, Case Number).
+        2. Factual Background.
+        3. The Issues.
+        4. The Law (Apply the Constitution, relevant statutes, and precedent).
+        5. Evaluation of Arguments.
+        6. The Order.
+        
+        CRITICAL: You must translate the final judgment into ${language || 'English'}. 
+        Maintain a neutral, objective, and authoritative judicial tone. 
+        Use bracketed placeholders [LIKE THIS] for the date and case number if not provided.`;
+
+        const userPrompt = `Judge's Notes: ${judgeNotes}\n\nApplicant's Heads: ${advocateA_Heads || 'None provided'}\n\nRespondent's Heads: ${advocateB_Heads || 'None provided'}`;
+
+        const judgmentDraft = await callDeepSeek(systemPrompt, userPrompt);
+        
+        res.status(200).json({ status: 'success', judgmentDraft });
+    } catch (error) { 
+        res.status(500).json({ error: 'Judgment drafting failed', details: error.message }); 
+    }
+};
+
+app.post('/api/judges/draft-judgment', handleJudgeDraft);
+app.post('/api/judge/draft-judgment', handleJudgeDraft);
+app.post('/api/onus/draft-judgment', handleJudgeDraft);
+
 app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port}`); });
