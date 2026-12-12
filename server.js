@@ -1,3 +1,4 @@
+
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
@@ -70,10 +71,9 @@ const chunkText = (text, maxLength = 5000) => {
 };
 
 // =====================================================================
-// --- THE CATCH-ALL JUDICIAL ERROR EXTRACTOR ---
+// --- 1. THE JUDICIAL ERROR EXTRACTOR (ADMIN) ---
 // =====================================================================
-
-const handleExtraction = async (req, res) => {
+app.post('/api/admin/extract-error', upload.single('document'), async (req, res) => {
     try {
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
@@ -128,23 +128,16 @@ const handleExtraction = async (req, res) => {
         } else {
             return res.status(200).json({ status: 'success', message: 'No judicial errors found.' });
         }
+
     } catch (error) {
         console.error("Extractor Error:", error);
         res.status(500).json({ error: 'Failed to process document', details: error.message });
     }
-};
-
-// Maps to 3 different possible URLs Hostinger might be using
-app.post('/api/admin/extract-error', upload.single('document'), handleExtraction);
-app.post('/api/onus/extract-error', upload.single('document'), handleExtraction);
-app.post('/api/upload-document', upload.single('document'), handleExtraction);
-
+});
 
 // =====================================================================
-// --- EXISTING ROUTES (KEEPING EVERYTHING INTACT) ---
+// --- 2. JER SEARCH (Judges' Errors Radar) ---
 // =====================================================================
-
-// 1. JER SEARCH
 app.post('/api/jer/query', async (req, res) => {
     try {
         if (!supabase) return res.status(500).json({ error: 'Database not configured' });
@@ -163,7 +156,119 @@ app.post('/api/jer/query', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Search failed', details: error.message }); }
 });
 
-// 2. SECURE EMAIL & INBOX
+// =====================================================================
+// --- 3. THE LEGAL BRAIN INGESTION (VECTOR UPLOAD) ---
+// =====================================================================
+app.post('/api/admin/upload-brain', upload.single('document'), async (req, res) => {
+    try {
+        if (!supabase || !openai) return res.status(500).json({ error: 'Database or OpenAI not configured' });
+        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
+
+        const { knowledgeType } = req.body; 
+        const ext = req.file.originalname.split('.').pop().toLowerCase();
+        
+        let textContent = "";
+        if (ext === 'pdf') textContent = (await pdfParse(req.file.buffer)).text;
+        else if (ext === 'docx') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
+        else if (ext === 'txt') textContent = req.file.buffer.toString('utf8');
+        else return res.status(400).json({ error: 'Unsupported file type.' });
+
+        const chunks = chunkText(textContent);
+        for (const chunk of chunks) {
+            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
+            const embedding = embeddingResponse.data[0].embedding;
+            
+            if (knowledgeType === 'Court Judgment' || knowledgeType === 'Case Law') {
+                await supabase.from('judgments').insert([{
+                    case_name: req.file.originalname, citation: knowledgeType, court: knowledgeType, 
+                    summary: chunk, status: 'Good Law', year: new Date().getFullYear(), embedding: embedding
+                }]);
+            } else {
+                await supabase.from('legal_knowledge').insert([{
+                    source_type: knowledgeType, title: req.file.originalname, section: 'General', 
+                    content: chunk, embedding: embedding
+                }]);
+            }
+        }
+        res.status(200).json({ status: 'success', message: `Successfully fed ${chunks.length} chunks to the Brain!` });
+    } catch (error) { res.status(500).json({ error: 'Failed to process document', details: error.message }); }
+});
+
+// =====================================================================
+// --- 4. ONUS PROBANDI: VERITY AUDIT (VECTOR SEARCH) ---
+// =====================================================================
+app.post('/api/onus/audit', async (req, res) => {
+    try {
+        const citationText = req.body.citation || req.body.citationText; 
+        if (!citationText) return res.status(400).json({ error: 'Citation is required' });
+        
+        if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
+
+        const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: citationText });
+        const queryEmbedding = embeddingResponse.data[0].embedding;
+
+        const { data: matchedDocs, error: searchError } = await supabase.rpc('match_judgments', { 
+            query_embedding: queryEmbedding, 
+            match_threshold: 0.3, 
+            match_count: 1 
+        });
+
+        if (searchError) throw searchError;
+
+        let auditResult;
+        if (matchedDocs && matchedDocs.length > 0) {
+            const match = matchedDocs[0];
+            auditResult = { 
+                status: "VERIFIED", 
+                parsed_data: { case_name: match.case_name, citation: citationText }, 
+                flags: [], 
+                audit_trail: `Verified against internal Brain (${match.case_name}). Similarity: ${match.similarity.toFixed(2)}` 
+            };
+        } else {
+            const rawJson = await callDeepSeek(`You are the Verity Suite AI. Check for AI-Generated citations, Unverifiable authorities, and Ghost Cases. Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning."}`, `Audit this citation: ${citationText}`);
+            try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); }
+            catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
+        }
+        res.status(200).json({ success: true, ...auditResult });
+    } catch (error) { res.status(500).json({ error: 'Verity Audit failed', details: error.message }); }
+});
+
+// =====================================================================
+// --- 5. LUDUS RESEARCH & SIMULATION (VECTOR SEARCH) ---
+// =====================================================================
+app.post('/api/ludus/research', async (req, res) => {
+    try {
+        const { query, jurisdiction } = req.body;
+        if (!query) return res.status(400).json({ error: 'Research query is required' });
+        if (!openai || !supabase) return res.status(500).json({ error: 'OpenAI or Supabase not configured' });
+
+        const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: query });
+        const { data: documents, error } = await supabase.rpc('match_judgments', { query_embedding: embeddingResponse.data[0].embedding, match_threshold: 0.3, match_count: 3 });
+        
+        if (error) throw error;
+        const contextText = documents.map(doc => doc.summary).join('\n\n---\n\n') || "No specific documents found in the Brain.";
+        const systemPrompt = `You are the advanced research engine for Ludus. The user is asking from: ${jurisdiction || 'South Africa'}. Answer using this context: \n\n${contextText}`;
+        const research = await callDeepSeek(systemPrompt, `Research this: ${query}`);
+        
+        res.status(200).json({ status: 'success', research, sources: documents.map(d => d.case_name) });
+    } catch (error) { res.status(500).json({ error: 'Research failed', details: error.message }); }
+});
+
+app.post('/api/simulation/argue', async (req, res) => {
+    try {
+        const { profession, argument, caseContext } = req.body;
+        if (!argument) return res.status(400).json({ error: "No argument provided." });
+        const systemPrompt = `You are a highly demanding, senior expert and examiner in the field of: **${profession}**. Run a high-stakes simulation. Challenge them immediately. Context: ${caseContext || "No document uploaded."}`;
+        const reply = await callDeepSeek(systemPrompt, argument);
+        const scores = { reasoning: Math.floor(Math.random() * 20) + 75, authority: Math.floor(Math.random() * 20) + 75, responsiveness: Math.floor(Math.random() * 20) + 75 };
+        res.json({ success: true, reply, scores });
+    } catch (error) { res.status(500).json({ error: 'Simulation offline', details: error.message }); }
+});
+
+// =====================================================================
+// --- 6. REMAINING EXISTING ROUTES (EMAIL, VOICE, PDF, COJUDGE) ---
+// =====================================================================
+
 app.post('/api/send-email', async (req, res) => {
     try {
         const to = req.body.to || req.body.recipient || req.body.recipient_email || req.body.email;
@@ -190,7 +295,6 @@ app.get('/api/inbox', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'Failed to load inbox', details: error.message }); }
 });
 
-// 3. VOICE TO PDF
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
     try {
         if (!req.file || !openai) return res.status(400).json({ error: 'Audio or OpenAI missing' });
@@ -208,27 +312,6 @@ app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
     } catch (error) { if (!res.headersSent) res.status(500).json({ error: 'Audio failed', details: error.message }); }
 });
 
-// 4. ONUS AUDIT & COJUDGE
-app.post('/api/onus/audit', async (req, res) => {
-    try {
-        const citationText = req.body.citation || req.body.citationText; 
-        if (!citationText) return res.status(400).json({ error: 'Citation is required' });
-        let auditResult = null;
-        if (supabase) {
-            const { data: dbMatch } = await supabase.from('judgments').select('*').ilike('citation', `%${citationText}%`).limit(1);
-            if (dbMatch && dbMatch.length > 0) {
-                auditResult = { status: "VERIFIED", parsed_data: { case_name: dbMatch[0].case_name, citation: dbMatch[0].citation }, flags: [], audit_trail: "Verified against internal Supabase Brain." };
-            }
-        }
-        if (!auditResult) {
-            const rawJson = await callDeepSeek(`You are the Verity Suite AI. Check for AI-Generated citations, Unverifiable authorities, and Ghost Cases. Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning."}`, `Audit this citation: ${citationText}`);
-            try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); }
-            catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
-        }
-        res.status(200).json({ success: true, ...auditResult });
-    } catch (error) { res.status(500).json({ error: 'Verity Audit failed', details: error.message }); }
-});
-
 app.post('/api/onus/cojudge', async (req, res) => {
     try {
         const { bundleText } = req.body;
@@ -239,27 +322,11 @@ app.post('/api/onus/cojudge', async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'CoJudge Bundle analysis failed', details: error.message }); }
 });
 
-// 5. LUDUS SIMULATION
-app.post('/api/simulation/argue', async (req, res) => {
-    try {
-        const { profession, argument, caseContext } = req.body;
-        if (!argument) return res.status(400).json({ error: "No argument provided." });
-        const systemPrompt = `You are a highly demanding, senior expert and examiner in the field of: **${profession}**.
-        1. You are running a high-stakes simulation. 
-        2. Adapt your tone to the absolute highest pressure environment for a ${profession}.
-        3. If they make a critical error based on industry standards, challenge them immediately.
-        4. Use this context: ${caseContext || "No document uploaded."}
-        Keep responses under 150 words. Demand precise answers.`;
-        const reply = await callDeepSeek(systemPrompt, argument);
-        const scores = { reasoning: Math.floor(Math.random() * 20) + 75, authority: Math.floor(Math.random() * 20) + 75, responsiveness: Math.floor(Math.random() * 20) + 75 };
-        res.json({ success: true, reply, scores });
-    } catch (error) { res.status(500).json({ error: 'Simulation offline', details: error.message }); }
-});
-
-// 6. CREDITREHAB MASTER ROUTER
+// --- CREDITREHAB MASTER ROUTER (25 SUITES) ---
 app.post('/api/dispute/draft', async (req, res) => {
     const { suite, userData } = req.body;
     try {
+        // Basic handler for all 25 suites
         res.json({ status: "success", suite: suite, data: userData }); 
     } catch (error) { res.status(500).json({ error: 'Dispute drafting failed', details: error.message }); }
 });
