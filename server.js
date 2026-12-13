@@ -81,7 +81,6 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
         let referenceText = "";
         let draftText = "";
 
-        // Extract Old Bundle
         if (req.files && req.files['referenceFiles']) {
             for (const file of req.files['referenceFiles']) {
                 const text = await extractTextFromFile(file);
@@ -89,7 +88,6 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
             }
         }
 
-        // Extract New Draft
         if (req.files && req.files['draftFiles']) {
             for (const file of req.files['draftFiles']) {
                 const text = await extractTextFromFile(file);
@@ -234,22 +232,56 @@ app.post('/api/judges/draft-judgment', async (req, res) => {
 });
 
 // =====================================================================
-// --- 7. VERITY AUDIT (WITH LPC) ---
+// --- 7. VERITY AUDIT (WITH LPC & FAMOUS CASE RECOGNITION) ---
 // =====================================================================
 app.post('/api/onus/audit', async (req, res) => {
     try {
         const citationText = req.body.citation || req.body.citationText; 
         if (!citationText) return res.status(400).json({ error: 'Citation required' });
 
-        const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: citationText });
-        const queryEmbedding = embeddingResponse.data[0].embedding;
-        const { data: matchedDocs } = await supabase.rpc('match_judgments', { query_embedding: queryEmbedding, match_threshold: 0.3, match_count: 1 });
+        let auditResult = null;
 
-        let auditResult = matchedDocs && matchedDocs.length > 0 
-            ? { status: "VERIFIED", parsed_data: { case_name: matchedDocs[0].case_name, citation: citationText }, flags: [], audit_trail: "Verified against Brain." }
-            : { status: "FLAGGED", flags: ["UNVERIFIABLE"], audit_trail: "Not found in Brain." };
+        // 1. Check Supabase Brain First
+        if (openai && supabase) {
+            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: citationText });
+            const queryEmbedding = embeddingResponse.data[0].embedding;
+            const { data: matchedDocs } = await supabase.rpc('match_judgments', { query_embedding: queryEmbedding, match_threshold: 0.3, match_count: 1 });
 
-        auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: auditResult.status === "VERIFIED" ? "COMPLIANT" : "REQUIRES_MANUAL_REVIEW" };
+            if (matchedDocs && matchedDocs.length > 0) {
+                auditResult = { 
+                    status: "VERIFIED", 
+                    parsed_data: { case_name: matchedDocs[0].case_name, citation: citationText }, 
+                    flags: [], 
+                    audit_trail: "Verified against internal Brain." 
+                };
+            }
+        }
+
+        // 2. If not in Brain, check DeepSeek (with Famous Case Rule)
+        if (!auditResult) {
+            const systemPrompt = `You are the core AI engine for the "Verity Suite" on Onus Probandi. Execute a 4-stage pipeline: Parse, Canonicalise, Detect, Audit.
+            
+            CRITICAL INSTRUCTION: Use your internal training data. If the citation is a famous, genuine South African case (e.g., S v Makwanyane, EFF v Speaker, Grootboom, Carmichele, etc.), you MUST mark it as "VERIFIED". 
+            
+            If the case looks like an AI hallucination (fake citation patterns, fake judges, wrong year), mark it as "FLAGGED" or "UNVERIFIABLE".
+            
+            Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning here."}`;
+
+            const rawJson = await callDeepSeek(systemPrompt, `Audit this citation: ${citationText}`);
+            
+            try { 
+                auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); 
+            } catch (e) { 
+                auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; 
+            }
+        }
+
+        // 3. Add the LPC Compliance Certificate
+        auditResult.lpc_compliance = { 
+            certificate_id: `LPC-2026-${Date.now()}`, 
+            issued_at: new Date().toISOString(), 
+            status: auditResult.status === "VERIFIED" ? "COMPLIANT" : "REQUIRES_MANUAL_REVIEW" 
+        };
 
         res.status(200).json({ success: true, ...auditResult });
     } catch (error) { res.status(500).json({ error: 'Audit failed', details: error.message }); }
