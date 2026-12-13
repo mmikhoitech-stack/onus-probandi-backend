@@ -42,29 +42,20 @@ const chunkText = (text, maxLength = 5000) => {
     return chunks;
 };
 
-// --- THE UNIVERSAL FILE EXTRACTOR (PDF, Word, Excel, TXT) ---
 const extractTextFromFile = async (file) => {
     const ext = file.originalname.split('.').pop().toLowerCase();
-    
-    if (ext === 'pdf') {
-        return (await pdfParse(file.buffer)).text;
-    } 
-    else if (ext === 'docx' || ext === 'doc') {
-        return (await mammoth.extractRawText({ buffer: file.buffer })).value;
-    } 
-    else if (ext === 'xlsx' || ext === 'xls') {
+    if (ext === 'pdf') return (await pdfParse(file.buffer)).text;
+    if (ext === 'docx' || ext === 'doc') return (await mammoth.extractRawText({ buffer: file.buffer })).value;
+    if (ext === 'xlsx' || ext === 'xls') {
         const workbook = XLSX.read(file.buffer, { type: 'buffer' });
         let text = "";
         workbook.SheetNames.forEach(sheetName => {
             const worksheet = workbook.Sheets[sheetName];
-            text += `\n--- Sheet: ${sheetName} ---\n`;
-            text += XLSX.utils.sheet_to_csv(worksheet);
+            text += `\n--- Sheet: ${sheetName} ---\n` + XLSX.utils.sheet_to_csv(worksheet);
         });
         return text;
     } 
-    else {
-        return file.buffer.toString('utf8');
-    }
+    return file.buffer.toString('utf8');
 };
 
 // =====================================================================
@@ -95,10 +86,6 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
             }
         }
 
-        if (!referenceText && !draftText) {
-            return res.status(400).json({ error: 'No documents uploaded.' });
-        }
-
         const systemPrompt = `Act as CoJudge, a ruthless South African High Court Judge. 
         You have the OLD COURT BUNDLE and the NEW DRAFT.
         Analyze the NEW DRAFT against the OLD BUNDLE. Identify procedural flaws, missing annexures, or legal errors.
@@ -112,11 +99,10 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
 });
 
 // =====================================================================
-// --- 2. THE LIBRARY (Fetch Uploaded Cases) ---
+// --- 2. THE LIBRARY ---
 // =====================================================================
 app.get('/api/onus/library', async (req, res) => {
     try {
-        if (!supabase) return res.status(500).json({ error: 'Database not configured' });
         const { data, error } = await supabase
             .from('judgments')
             .select('id, case_name, citation, court, year, status, created_at')
@@ -154,7 +140,48 @@ app.post('/api/onus/multi-draft', upload.array('documents', 10), async (req, res
 });
 
 // =====================================================================
-// --- 4. BULK ADMIN BRAIN INGESTION ---
+// --- 4. THE REDRAFT ROUTE (NEW) ---
+// =====================================================================
+const uploadRedraft = upload.fields([
+    { name: 'draftFiles', maxCount: 5 },
+    { name: 'referenceFiles', maxCount: 10 }
+]);
+
+app.post('/api/onus/redraft', uploadRedraft, async (req, res) => {
+    try {
+        const notes = req.body.notes || "Rewrite the draft to fix all errors.";
+        let draftText = "";
+        let referenceText = "";
+
+        if (req.files && req.files['draftFiles']) {
+            for (const file of req.files['draftFiles']) {
+                const text = await extractTextFromFile(file);
+                draftText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
+            }
+        }
+
+        if (req.files && req.files['referenceFiles']) {
+            for (const file of req.files['referenceFiles']) {
+                const text = await extractTextFromFile(file);
+                referenceText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
+            }
+        }
+
+        const systemPrompt = `You are a South African legal AI. 
+        You have been provided with a NEW DRAFT and a JUDGE'S CRITIQUE (notes).
+        Your task is to REWRITE the new draft entirely, correcting every single flaw identified in the Judge's Critique. 
+        Incorporate the facts from the Old Court Bundle where necessary.
+        Output the full, corrected legal document.`;
+
+        const userPrompt = `JUDGE'S CRITIQUE: ${notes}\n\n=== OLD BUNDLE ===\n${referenceText.substring(0, 30000)}\n\n=== NEW DRAFT ===\n${draftText.substring(0, 40000)}`;
+
+        const redraft = await callDeepSeek(systemPrompt, userPrompt);
+        res.status(200).json({ status: 'success', draft: redraft, text: redraft });
+    } catch (error) { res.status(500).json({ error: 'Redraft failed', details: error.message }); }
+});
+
+// =====================================================================
+// --- 5. BULK ADMIN BRAIN INGESTION ---
 // =====================================================================
 app.post('/api/admin/bulk-brain', upload.array('documents', 50), async (req, res) => {
     try {
@@ -182,7 +209,7 @@ app.post('/api/admin/bulk-brain', upload.array('documents', 50), async (req, res
 });
 
 // =====================================================================
-// --- 5. SINGLE BRAIN UPLOAD (Fallback) ---
+// --- 6. SINGLE BRAIN UPLOAD ---
 // =====================================================================
 const handleBrainUpload = async (req, res) => {
     try {
@@ -205,7 +232,7 @@ app.post('/api/admin/upload-brain', upload.single('document'), handleBrainUpload
 app.post('/api/onus/upload-brain', upload.single('document'), handleBrainUpload);
 
 // =====================================================================
-// --- 6. STANDARD ROUTES ---
+// --- 7. STANDARD ROUTES ---
 // =====================================================================
 app.post('/api/onus/draft', async (req, res) => {
     try {
@@ -232,7 +259,7 @@ app.post('/api/judges/draft-judgment', async (req, res) => {
 });
 
 // =====================================================================
-// --- 7. VERITY AUDIT (WITH LPC & FAMOUS CASE RECOGNITION) ---
+// --- 8. VERITY AUDIT (WITH LPC & FAMOUS CASE RECOGNITION) ---
 // =====================================================================
 app.post('/api/onus/audit', async (req, res) => {
     try {
@@ -241,23 +268,16 @@ app.post('/api/onus/audit', async (req, res) => {
 
         let auditResult = null;
 
-        // 1. Check Supabase Brain First
         if (openai && supabase) {
             const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: citationText });
             const queryEmbedding = embeddingResponse.data[0].embedding;
             const { data: matchedDocs } = await supabase.rpc('match_judgments', { query_embedding: queryEmbedding, match_threshold: 0.3, match_count: 1 });
 
             if (matchedDocs && matchedDocs.length > 0) {
-                auditResult = { 
-                    status: "VERIFIED", 
-                    parsed_data: { case_name: matchedDocs[0].case_name, citation: citationText }, 
-                    flags: [], 
-                    audit_trail: "Verified against internal Brain." 
-                };
+                auditResult = { status: "VERIFIED", parsed_data: { case_name: matchedDocs[0].case_name, citation: citationText }, flags: [], audit_trail: "Verified against internal Brain." };
             }
         }
 
-        // 2. If not in Brain, check DeepSeek (with Famous Case Rule)
         if (!auditResult) {
             const systemPrompt = `You are the core AI engine for the "Verity Suite" on Onus Probandi. Execute a 4-stage pipeline: Parse, Canonicalise, Detect, Audit.
             
@@ -268,27 +288,17 @@ app.post('/api/onus/audit', async (req, res) => {
             Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning here."}`;
 
             const rawJson = await callDeepSeek(systemPrompt, `Audit this citation: ${citationText}`);
-            
-            try { 
-                auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); 
-            } catch (e) { 
-                auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; 
-            }
+            try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); } 
+            catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
         }
 
-        // 3. Add the LPC Compliance Certificate
-        auditResult.lpc_compliance = { 
-            certificate_id: `LPC-2026-${Date.now()}`, 
-            issued_at: new Date().toISOString(), 
-            status: auditResult.status === "VERIFIED" ? "COMPLIANT" : "REQUIRES_MANUAL_REVIEW" 
-        };
-
+        auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: auditResult.status === "VERIFIED" ? "COMPLIANT" : "REQUIRES_MANUAL_REVIEW" };
         res.status(200).json({ success: true, ...auditResult });
     } catch (error) { res.status(500).json({ error: 'Audit failed', details: error.message }); }
 });
 
 // =====================================================================
-// --- 8. VOICE & EMAIL ---
+// --- 9. VOICE & EMAIL ---
 // =====================================================================
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
     try {
