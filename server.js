@@ -13,12 +13,12 @@ const { Readable } = require('stream');
 const app = express();
 const port = process.env.PORT || 10000;
 
-// 1. FIX THE "Unexpected token '<'" ERROR
 app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' })); 
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+// INCREASED FILE SIZE LIMIT to 100MB for large bundles
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY) : null;
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
@@ -42,19 +42,70 @@ const chunkText = (text, maxLength = 5000) => {
     return chunks;
 };
 
+const extractTextFromFile = async (file) => {
+    const ext = file.originalname.split('.').pop().toLowerCase();
+    if (ext === 'pdf') return (await pdfParse(file.buffer)).text;
+    if (ext === 'docx' || ext === 'doc') return (await mammoth.extractRawText({ buffer: file.buffer })).value;
+    return file.buffer.toString('utf8');
+};
+
 // =====================================================================
-// --- 1. THE LEGAL BRAIN INGESTION ---
+// --- 1. THE NEW MULTI-FILE DRAFTING ROUTE ---
+// =====================================================================
+app.post('/api/onus/multi-draft', upload.array('documents', 10), async (req, res) => {
+    try {
+        const instructions = req.body.instructions || req.body.facts || "Draft a legal document based on these files.";
+        let combinedText = "";
+
+        if (req.files && req.files.length > 0) {
+            for (const file of req.files) {
+                const text = await extractTextFromFile(file);
+                combinedText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
+            }
+        }
+
+        const systemPrompt = `You are a South African legal AI. You have been provided with a bundle of documents. 
+        Analyze the bundle and draft the requested document (e.g., Rescission Application, Summons, Contract, etc.).
+        Use the exact facts and annexures from the uploaded files.`;
+
+        const userPrompt = `INSTRUCTIONS: ${instructions}\n\nDOCUMENT BUNDLE: ${combinedText.substring(0, 60000)}`;
+
+        const draft = await callDeepSeek(systemPrompt, userPrompt);
+        res.status(200).json({ status: 'success', draft, text: draft });
+    } catch (error) { res.status(500).json({ error: 'Multi-draft failed', details: error.message }); }
+});
+
+// =====================================================================
+// --- 2. THE NEW MULTI-FILE COJUDGE ROUTE ---
+// =====================================================================
+app.post('/api/onus/multi-cojudge', upload.array('documents', 10), async (req, res) => {
+    try {
+        let combinedText = "";
+        if (req.files && req.files.length > 0) {
+            for (const file of req.files) {
+                const text = await extractTextFromFile(file);
+                combinedText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
+            }
+        }
+
+        const systemPrompt = `Act as CoJudge, a tired and ruthless High Court Judge. 
+        You have been served with a massive bundle of documents. 
+        Analyze the bundle and identify the top 3 procedural loopholes, missed facts, or weaknesses in the opposing party's case.
+        Be direct, analytical, and brutal.`;
+
+        const analysis = await callDeepSeek(systemPrompt, combinedText.substring(0, 60000));
+        res.status(200).json({ status: 'success', analysis });
+    } catch (error) { res.status(500).json({ error: 'Multi-cojudge failed', details: error.message }); }
+});
+
+// =====================================================================
+// --- 3. THE LEGAL BRAIN INGESTION ---
 // =====================================================================
 const handleBrainUpload = async (req, res) => {
     try {
         if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
-        const knowledgeType = req.body.knowledgeType || req.body.document_type || req.body.documentType || "General";
-        const ext = req.file.originalname.split('.').pop().toLowerCase();
-        let textContent = "";
-        
-        if (ext === 'pdf') textContent = (await pdfParse(req.file.buffer)).text;
-        else if (ext === 'docx' || ext === 'doc') textContent = (await mammoth.extractRawText({ buffer: req.file.buffer })).value;
-        else textContent = req.file.buffer.toString('utf8');
+        const knowledgeType = req.body.knowledgeType || req.body.document_type || "General";
+        const textContent = await extractTextFromFile(req.file);
 
         const chunks = chunkText(textContent);
         let successCount = 0;
@@ -77,10 +128,9 @@ const handleBrainUpload = async (req, res) => {
 app.post('/api/admin/upload-brain', upload.single('document'), handleBrainUpload);
 app.post('/api/onus/upload-brain', upload.single('document'), handleBrainUpload);
 app.post('/api/upload-brain', upload.single('document'), handleBrainUpload);
-app.post('/api/upload-document', upload.single('document'), handleBrainUpload);
 
 // =====================================================================
-// --- 2. DRAFT DOCUMENT ---
+// --- 4. STANDARD ROUTES (CATCH-ALLS FOR SINGLE TEXT) ---
 // =====================================================================
 const handleDraft = async (req, res) => {
     try {
@@ -92,11 +142,7 @@ const handleDraft = async (req, res) => {
 };
 app.post('/api/onus/draft', handleDraft);
 app.post('/api/draft-document', handleDraft);
-app.post('/api/draft', handleDraft);
 
-// =====================================================================
-// --- 3. COJUDGE ---
-// =====================================================================
 const handleCoJudge = async (req, res) => {
     try {
         const bundleText = req.body.bundleText || req.body.text || req.body.caseBundle;
@@ -106,16 +152,11 @@ const handleCoJudge = async (req, res) => {
     } catch (error) { res.status(500).json({ error: 'CoJudge failed', details: error.message }); }
 };
 app.post('/api/onus/cojudge', handleCoJudge);
-app.post('/api/cojudge', handleCoJudge);
 app.post('/api/analyze-bundle', handleCoJudge);
 
-// =====================================================================
-// --- 4. RESEARCH ---
-// =====================================================================
 const handleResearch = async (req, res) => {
     try {
         const query = req.body.researchQuery || req.body.query || req.body.text;
-        if (!query) return res.status(400).json({ error: 'No query provided' });
         const research = await callDeepSeek(`You are a senior legal researcher. Answer the query.`, query);
         res.status(200).json({ status: 'success', research });
     } catch (error) { res.status(500).json({ error: 'Research failed', details: error.message }); }
@@ -123,23 +164,18 @@ const handleResearch = async (req, res) => {
 app.post('/api/onus/research', handleResearch);
 app.post('/api/research', handleResearch);
 
-// =====================================================================
-// --- 5. AGENT INTAKE ---
-// =====================================================================
 const handleIntake = async (req, res) => {
     try {
         const requestText = req.body.requestText || req.body.text || req.body.prompt;
-        if (!requestText) return res.status(400).json({ error: 'No request text provided' });
         const intake = await callDeepSeek(`You are a legal intake assistant. Analyze this request.`, requestText);
         res.status(200).json({ status: 'success', intake });
     } catch (error) { res.status(500).json({ error: 'Intake failed', details: error.message }); }
 };
 app.post('/api/onus/intake', handleIntake);
-app.post('/api/intake', handleIntake);
 app.post('/api/process-intake', handleIntake);
 
 // =====================================================================
-// --- 6. JUDGES' CHAMBERS ---
+// --- 5. JUDGES' CHAMBERS ---
 // =====================================================================
 app.post('/api/judges/draft-judgment', async (req, res) => {
     try {
@@ -153,7 +189,7 @@ app.post('/api/judges/draft-judgment', async (req, res) => {
 });
 
 // =====================================================================
-// --- 7. VERITY AUDIT (WITH LPC) ---
+// --- 6. VERITY AUDIT (WITH LPC) ---
 // =====================================================================
 app.post('/api/onus/audit', async (req, res) => {
     try {
@@ -179,7 +215,7 @@ app.post('/api/onus/audit', async (req, res) => {
 });
 
 // =====================================================================
-// --- 8. VOICE TO PDF ---
+// --- 7. VOICE TO PDF & EMAIL ---
 // =====================================================================
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
     try {
@@ -192,9 +228,6 @@ app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
     } catch (error) { if (!res.headersSent) res.status(500).json({ error: 'Audio failed' }); }
 });
 
-// =====================================================================
-// --- 9. EMAIL ---
-// =====================================================================
 app.post('/api/send-email', async (req, res) => {
     try {
         const to = req.body.to || req.body.recipient; const text = req.body.text || req.body.message;
@@ -202,12 +235,6 @@ app.post('/api/send-email', async (req, res) => {
         if (supabase) await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: "Message", body: text, direction: 'outbound' }]);
         res.status(200).json({ status: 'success' });
     } catch (error) { res.status(500).json({ error: 'Email failed' }); }
-});
-
-app.post('/api/dispute/draft', async (req, res) => {
-    const { suite, userData } = req.body;
-    try { res.json({ status: "success", suite: suite, data: userData }); } 
-    catch (error) { res.status(500).json({ error: 'Dispute drafting failed' }); }
 });
 
 app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port}`); });
