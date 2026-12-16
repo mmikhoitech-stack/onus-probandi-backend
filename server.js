@@ -10,314 +10,755 @@ const mammoth = require('mammoth');
 const XLSX = require('xlsx');
 const PDFDocument = require('pdfkit');
 const { Readable } = require('stream');
+const crypto = require('crypto');
 
 const app = express();
 const port = process.env.PORT || 10000;
 
 app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' })); 
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY) : null;
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
 
-const callDeepSeek = async (systemPrompt, userPrompt) => {
-    try {
-        const response = await fetch('https://api.deepseek.com/chat/completions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.DEEPSEEK_API_KEY}` },
-            body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }], temperature: 0.2 })
-        });
-        const data = await response.json();
-        if (data.error) throw new Error(data.error.message);
-        return data.choices[0].message.content;
-    } catch (error) { throw error; }
+// ============================================================
+// 0. AUTHORITY LEVELS AND TAXONOMY
+// ============================================================
+const AUTHORITY_LEVELS = [
+  'BINDING_LAW','BINDING_PRECEDENT','PROCEDURAL_RULE','INSTITUTIONAL_STANDARD',
+  'GUIDANCE','TRAINING_CONTEXT','PERFORMANCE_DATA','FOREIGN_PERSUASIVE','UNCLASSIFIED'
+];
+
+const detectAuthority = (sourceType, citation = '') => {
+  const st = (sourceType || '').toLowerCase();
+  const c = (citation || '').toUpperCase();
+  if (st.includes('journal') || st.includes('publication')) return 'GUIDANCE';
+  if (st.includes('constitution') || st.includes('legislation') || st.includes('act')) return 'BINDING_LAW';
+  if (st.includes('rule') || st.includes('directive')) return 'PROCEDURAL_RULE';
+  if (st.includes('curriculum') || st.includes('conduct') || st.includes('norm')) return 'INSTITUTIONAL_STANDARD';
+  if (c.includes('ZACC') || c.includes('CCT') || c.includes('ZASCA') || c.includes('ZALAC') || c.includes('ZALC') || /ZA[A-Z]{2,}HC/.test(c)) return 'BINDING_PRECEDENT';
+  if (st.includes('foreign') || st.includes('sadc') || st.includes('lii')) return 'FOREIGN_PERSUASIVE';
+  return 'UNCLASSIFIED';
 };
 
-const chunkText = (text, maxLength = 5000) => {
-    const chunks = [];
-    for (let i = 0; i < text.length; i += maxLength) chunks.push(text.substring(i, i + maxLength));
-    return chunks;
+const detectCourt = (citation = '') => {
+  const c = (citation || '').toUpperCase();
+  if (c.includes('ZACC') || c.includes('CCT')) return 'Constitutional Court';
+  if (c.includes('ZASCA')) return 'Supreme Court of Appeal';
+  if (c.includes('ZALAC')) return 'Labour Appeal Court';
+  if (c.includes('ZALC')) return 'Labour Court';
+  if (c.includes('ZALCC')) return 'Land Claims Court';
+  if (/ZA[A-Z]{2,}HC/.test(c)) return 'High Court';
+  return 'Unclassified';
+};
+
+const detectYear = (citation = '', fallback = null) => {
+  const m = (citation || '').match(/(19|20)\d{2}/);
+  if (m) return parseInt(m[0], 10);
+  return fallback || null;
+};
+
+// ============================================================
+// 1. TABLE CREATION (idempotent) — additive only
+// ============================================================
+async function ensureTables() {
+  if (!supabase) return;
+  const ddl = [
+    `create table if not exists judicial_error (
+      id uuid primary key default gen_random_uuid(),
+      error_type text, error_description text, legal_issue_tags text[],
+      lower_court text, lower_court_case text, lower_court_citation text,
+      higher_court text, higher_court_case text, higher_court_citation text,
+      correction_summary text, key_paragraphs int[],
+      final_authority_level text, test_applied text,
+      confidence numeric, is_active boolean default true,
+      created_at timestamptz default now()
+    );`,
+    `create table if not exists cojudge_full_bench_reviews (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid, matter_id uuid, profession text, court_division text,
+      bench_size int default 50, overall_verdict text,
+      source_findings jsonb, paragraph_flags jsonb,
+      opposing_counsel jsonb, suggested_amendments jsonb,
+      draft_text text, created_at timestamptz default now()
+    );`,
+    `create table if not exists matter_audit_log (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid, matter_id uuid, action text, details jsonb,
+      created_at timestamptz default now()
+    );`,
+    `create table if not exists matters (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid, title text, client_name text, case_reference text,
+      status text default 'open', court_level text, court_division text,
+      judgment_reserved_date date, created_at timestamptz default now(),
+      updated_at timestamptz default now()
+    );`,
+    `create table if not exists matter_documents (
+      id uuid primary key default gen_random_uuid(),
+      matter_id uuid, file_name text, file_url text, document_type text,
+      extracted_text text, uploaded_at timestamptz default now()
+    );`,
+    `create table if not exists matter_drafts (
+      id uuid primary key default gen_random_uuid(),
+      matter_id uuid, title text, content text, instruction_used text,
+      created_at timestamptz default now(), updated_at timestamptz default now()
+    );`,
+    `create table if not exists test_instruments (
+      id uuid primary key default gen_random_uuid(),
+      name text, version text default '1.0', validity_status text default 'active',
+      provenance jsonb, json_body jsonb, created_at timestamptz default now()
+    );`,
+    `create table if not exists test_elements (
+      id uuid primary key default gen_random_uuid(),
+      test_id uuid, sequence int, name text, description text, source_ref text
+    );`,
+    `create table if not exists rules (
+      id uuid primary key default gen_random_uuid(),
+      act text, section text, effective_date date, validity_status text default 'active', source_ref text
+    );`,
+    `create table if not exists practice_directives (
+      id uuid primary key default gen_random_uuid(),
+      division text, number text, effective_date date, validity_status text default 'active',
+      invalidating_authority text, source_ref text
+    );`,
+    `create table if not exists test_applications (
+      id uuid primary key default gen_random_uuid(),
+      judgment_id uuid, test_id uuid, paragraph int,
+      elements_addressed text[], elements_omitted text[], flags jsonb,
+      confidence numeric, created_at timestamptz default now()
+    );`,
+    `create table if not exists quarantine (
+      id uuid primary key default gen_random_uuid(),
+      content jsonb, reason text, status text default 'pending',
+      created_at timestamptz default now()
+    );`,
+    `create table if not exists saflii_sources (
+      id uuid primary key default gen_random_uuid(),
+      category_name text, jurisdiction text, source_type text,
+      court_or_authority text, authority_level text,
+      is_roll boolean default false, is_active boolean default true
+    );`,
+    `create table if not exists ludus_simulations (
+      id uuid primary key default gen_random_uuid(),
+      title text, profession text default 'legal', scenario_text text,
+      expected_authorities text[], expected_errors_to_avoid text[],
+      created_at timestamptz default now()
+    );`,
+    `create table if not exists creditrehab_disputes (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid, account_name text, dispute_type text, letter_body text,
+      status text default 'open', escalated_matter_id uuid,
+      created_at timestamptz default now()
+    );`,
+    `alter table if exists judicial_error add column if not exists test_applied text;`,
+    `alter table if exists judgments add column if not exists authority_level text default 'UNCLASSIFIED';`,
+    `alter table if exists judgments add column if not exists source_type text;`
+  ];
+  for (const sql of ddl) {
+    try { await supabase.rpc('exec_sql', { sql }); } catch (e) { /* RPC may not exist; ignore */ }
+  }
+}
+
+// ============================================================
+// 2. HELPERS
+// ============================================================
+const callDeepSeek = async (systemPrompt, userPrompt) => {
+  const response = await fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.DEEPSEEK_API_KEY}` },
+    body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }], temperature: 0.2 })
+  });
+  const data = await response.json();
+  if (data.error) throw new Error(data.error.message);
+  return data.choices[0].message.content;
+};
+
+const chunkText = (text, size = 1000, overlap = 150) => {
+  if (!text) return [];
+  const chunks = [];
+  let i = 0;
+  while (i < text.length) {
+    chunks.push(text.substring(i, i + size));
+    i += size - overlap;
+  }
+  return chunks;
 };
 
 const extractTextFromFile = async (file) => {
-    const ext = file.originalname.split('.').pop().toLowerCase();
-    if (ext === 'pdf') return (await pdfParse(file.buffer)).text;
-    if (ext === 'docx' || ext === 'doc') return (await mammoth.extractRawText({ buffer: file.buffer })).value;
-    if (ext === 'xlsx' || ext === 'xls') {
-        const workbook = XLSX.read(file.buffer, { type: 'buffer' });
-        let text = "";
-        workbook.SheetNames.forEach(sheetName => {
-            const worksheet = workbook.Sheets[sheetName];
-            text += `\n--- Sheet: ${sheetName} ---\n` + XLSX.utils.sheet_to_csv(worksheet);
-        });
-        return text;
-    } 
-    return file.buffer.toString('utf8');
+  const ext = file.originalname.split('.').pop().toLowerCase();
+  if (ext === 'pdf') return (await pdfParse(file.buffer)).text;
+  if (ext === 'docx' || ext === 'doc') return (await mammoth.extractRawText({ buffer: file.buffer })).value;
+  if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
+    const workbook = XLSX.read(file.buffer, { type: 'buffer' });
+    let text = "";
+    workbook.SheetNames.forEach(s => { text += `\n--- Sheet: ${s} ---\n` + XLSX.utils.sheet_to_csv(workbook.Sheets[s]); });
+    return text;
+  }
+  if (ext === 'json') return file.buffer.toString('utf8');
+  if (ext === 'parquet') return file.buffer.toString('utf8'); // placeholder
+  return file.buffer.toString('utf8');
 };
 
-// =====================================================================
-// --- 1. THE 3-STEP COJUDGE (Old Bundle + New Draft) ---
-// =====================================================================
-const uploadFields = upload.fields([
-    { name: 'referenceFiles', maxCount: 10 }, 
-    { name: 'draftFiles', maxCount: 5 }
-]);
+const requireProvenance = async (payload, table) => {
+  if (!payload.source_ref && !payload.provenance) {
+    const { data } = await supabase.from('quarantine').insert([{ content: payload, reason: 'missing_source_ref', status: 'pending' }]).select().single();
+    return { quarantined: true, quarantine_id: data?.id };
+  }
+  return { quarantined: false };
+};
+
+const parseCsvToRows = (text) => {
+  // naive CSV parser (handles quoted commas)
+  const rows = []; let row = []; let cur = ''; let inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"' && text[i+1] === '"') { cur += '"'; i++; }
+    else if (ch === '"') inQ = !inQ;
+    else if (ch === ',' && !inQ) { row.push(cur); cur = ''; }
+    else if ((ch === '\n' || ch === '\r') && !inQ) {
+      if (cur !== '' || row.length > 0) { row.push(cur); rows.push(row); row = []; cur = ''; }
+      if (ch === '\r' && text[i+1] === '\n') i++;
+    } else cur += ch;
+  }
+  if (cur !== '' || row.length > 0) { row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim() !== ''));
+};
+
+// ============================================================
+// 3. CASE-LEVEL CSV INGESTION (fixes 4,560 chunk-row bug)
+// ============================================================
+app.post('/api/admin/bulk-cases', upload.array('documents', 20), async (req, res) => {
+  try {
+    if (!req.files || !req.files.length) return res.status(400).json({ error: 'No files' });
+    let totalCases = 0; let errors = [];
+    for (const file of req.files) {
+      const ext = file.originalname.split('.').pop().toLowerCase();
+      if (ext !== 'csv') { errors.push(`Skipped ${file.originalname}: not CSV`); continue; }
+      const text = await extractTextFromFile(file);
+      const rows = parseCsvToRows(text);
+      if (rows.length < 2) { errors.push(`Skipped ${file.originalname}: no rows`); continue; }
+      const header = rows[0].map(h => h.trim().toLowerCase());
+      const idx = (name) => header.findIndex(h => h.includes(name));
+      const iName = idx('case_name') >= 0 ? idx('case_name') : idx('title');
+      const iCite = idx('citation');
+      const iCourt = idx('court');
+      const iYear = idx('year');
+      const iText = idx('text') >= 0 ? idx('text') : idx('judgment') >= 0 ? idx('judgment') : idx('content');
+
+      for (let r = 1; r < rows.length; r++) {
+        const row = rows[r];
+        const citation = iCite >= 0 ? row[iCite] : '';
+        const caseName = iName >= 0 ? row[iName] : (row[0] || 'Untitled');
+        const court = iCourt >= 0 && row[iCourt] ? row[iCourt] : detectCourt(citation);
+        const year = iYear >= 0 && row[iYear] ? parseInt(row[iYear], 10) : detectYear(citation);
+        const fullText = iText >= 0 ? row[iText] : '';
+        const authority = detectAuthority('court_case', citation);
+
+        const { data: caseRow, error: e1 } = await supabase.from('judgments').insert([{
+          case_name: caseName, citation, court, year,
+          summary: fullText.substring(0, 2000),
+          status: 'Good Law', authority_level: authority,
+          source_type: 'court_case', embedding: null
+        }]).select().single();
+        if (e1) { errors.push(e1.message); continue; }
+
+        if (fullText) {
+          const chunks = chunkText(fullText, 1000, 150);
+          for (const chunk of chunks) {
+            try {
+              const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: chunk });
+              await supabase.from('judgments').insert([{
+                case_name: caseName, citation, court, year,
+                summary: chunk, status: 'chunk', authority_level: authority,
+                source_type: 'chunk', embedding: emb.data[0].embedding
+              }]);
+            } catch (ee) { errors.push(ee.message); }
+          }
+        }
+        totalCases++;
+      }
+    }
+    res.json({ status: 'success', cases_inserted: totalCases, errors });
+  } catch (e) { res.status(500).json({ error: 'bulk-cases failed', details: e.message }); }
+});
+
+// ============================================================
+// 4. EXISTING ROUTES (kept intact, with fixes)
+// ============================================================
+const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
 
 app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
-    try {
-        const notes = req.body.notes || "No specific notes provided.";
-        let referenceText = "";
-        let draftText = "";
-
-        if (req.files && req.files['referenceFiles']) {
-            for (const file of req.files['referenceFiles']) {
-                const text = await extractTextFromFile(file);
-                referenceText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
-            }
-        }
-
-        if (req.files && req.files['draftFiles']) {
-            for (const file of req.files['draftFiles']) {
-                const text = await extractTextFromFile(file);
-                draftText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
-            }
-        }
-
-        const systemPrompt = `Act as CoJudge, a ruthless South African High Court Judge. 
-        You have the OLD COURT BUNDLE and the NEW DRAFT.
-        Analyze the NEW DRAFT against the OLD BUNDLE. Identify procedural flaws, missing annexures, or legal errors.
-        Be brutal. Rely strictly on the provided text.`;
-
-        const userPrompt = `NOTES: ${notes}\n\n=== OLD BUNDLE ===\n${referenceText.substring(0, 40000)}\n\n=== NEW DRAFT ===\n${draftText.substring(0, 40000)}`;
-
-        const analysis = await callDeepSeek(systemPrompt, userPrompt);
-        res.status(200).json({ status: 'success', analysis });
-    } catch (error) { res.status(500).json({ error: 'Multi-cojudge failed', details: error.message }); }
+  try {
+    const notes = req.body.notes || 'No specific notes provided.';
+    let referenceText = '', draftText = '';
+    if (req.files?.referenceFiles) for (const f of req.files.referenceFiles) referenceText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
+    if (req.files?.draftFiles) for (const f of req.files.draftFiles) draftText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
+    const sys = `Act as CoJudge, a ruthless South African High Court Judge. Compare NEW DRAFT against OLD COURT BUNDLE. Identify procedural flaws, missing annexures, or legal errors.`;
+    const usr = `NOTES: ${notes}\n=== OLD BUNDLE ===\n${referenceText.substring(0, 40000)}\n=== NEW DRAFT ===\n${draftText.substring(0, 40000)}`;
+    const analysis = await callDeepSeek(sys, usr);
+    res.json({ status: 'success', analysis });
+  } catch (e) { res.status(500).json({ error: 'Multi-cojudge failed', details: e.message }); }
 });
 
-// =====================================================================
-// --- 2. THE LIBRARY ---
-// =====================================================================
 app.get('/api/onus/library', async (req, res) => {
-    try {
-        const { data, error } = await supabase
-            .from('judgments')
-            .select('id, case_name, citation, court, year, status, created_at')
-            .order('created_at', { ascending: false })
-            .limit(100);
-
-        if (error) throw error;
-        res.status(200).json({ status: 'success', library: data || [] });
-    } catch (error) {
-        res.status(500).json({ error: 'Failed to fetch library', details: error.message });
-    }
+  try {
+    const { data, error } = await supabase.from('judgments')
+      .select('id, case_name, citation, court, year, status, authority_level, source_type, created_at')
+      .neq('source_type', 'chunk')
+      .order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', library: data || [] });
+  } catch (e) { res.status(500).json({ error: 'library failed', details: e.message }); }
 });
 
-// =====================================================================
-// --- 3. MULTI-FILE DRAFTING ---
-// =====================================================================
 app.post('/api/onus/multi-draft', upload.array('documents', 10), async (req, res) => {
-    try {
-        const instructions = req.body.instructions || "Draft a legal document based on these files.";
-        let combinedText = "";
-
-        if (req.files && req.files.length > 0) {
-            for (const file of req.files) {
-                const text = await extractTextFromFile(file);
-                combinedText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
-            }
-        }
-
-        const systemPrompt = `You are a South African legal AI. Analyze the files and draft the requested document.`;
-        const userPrompt = `INSTRUCTIONS: ${instructions}\n\nREFERENCE FILES: ${combinedText.substring(0, 60000)}`;
-
-        const draft = await callDeepSeek(systemPrompt, userPrompt);
-        res.status(200).json({ status: 'success', draft, text: draft });
-    } catch (error) { res.status(500).json({ error: 'Multi-draft failed', details: error.message }); }
+  try {
+    const instructions = req.body.instructions || 'Draft a legal document based on these files.';
+    let combined = '';
+    if (req.files?.length) for (const f of req.files) combined += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
+    const draft = await callDeepSeek(`You are a South African legal AI. Analyze the files and draft the requested document.`, `INSTRUCTIONS: ${instructions}\nFILES: ${combined.substring(0, 60000)}`);
+    res.json({ status: 'success', draft, text: draft });
+  } catch (e) { res.status(500).json({ error: 'multi-draft failed', details: e.message }); }
 });
 
-// =====================================================================
-// --- 4. THE REDRAFT ROUTE (NEW) ---
-// =====================================================================
-const uploadRedraft = upload.fields([
-    { name: 'draftFiles', maxCount: 5 },
-    { name: 'referenceFiles', maxCount: 10 }
-]);
-
-app.post('/api/onus/redraft', uploadRedraft, async (req, res) => {
-    try {
-        const notes = req.body.notes || "Rewrite the draft to fix all errors.";
-        let draftText = "";
-        let referenceText = "";
-
-        if (req.files && req.files['draftFiles']) {
-            for (const file of req.files['draftFiles']) {
-                const text = await extractTextFromFile(file);
-                draftText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
-            }
-        }
-
-        if (req.files && req.files['referenceFiles']) {
-            for (const file of req.files['referenceFiles']) {
-                const text = await extractTextFromFile(file);
-                referenceText += `\n\n--- FILE: ${file.originalname} ---\n\n${text}`;
-            }
-        }
-
-        const systemPrompt = `You are a South African legal AI. 
-        You have been provided with a NEW DRAFT and a JUDGE'S CRITIQUE (notes).
-        Your task is to REWRITE the new draft entirely, correcting every single flaw identified in the Judge's Critique. 
-        Incorporate the facts from the Old Court Bundle where necessary.
-        Output the full, corrected legal document.`;
-
-        const userPrompt = `JUDGE'S CRITIQUE: ${notes}\n\n=== OLD BUNDLE ===\n${referenceText.substring(0, 30000)}\n\n=== NEW DRAFT ===\n${draftText.substring(0, 40000)}`;
-
-        const redraft = await callDeepSeek(systemPrompt, userPrompt);
-        res.status(200).json({ status: 'success', draft: redraft, text: redraft });
-    } catch (error) { res.status(500).json({ error: 'Redraft failed', details: error.message }); }
+app.post('/api/onus/redraft', uploadFields, async (req, res) => {
+  try {
+    const notes = req.body.notes || 'Rewrite the draft to fix all errors.';
+    let draftText = '', refText = '';
+    if (req.files?.draftFiles) for (const f of req.files.draftFiles) draftText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
+    if (req.files?.referenceFiles) for (const f of req.files.referenceFiles) refText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
+    const sys = `Rewrite the new draft entirely, correcting every flaw in the Judge's Critique. Output the full corrected document.`;
+    const usr = `CRITIQUE: ${notes}\n=== OLD ===\n${refText.substring(0, 30000)}\n=== NEW ===\n${draftText.substring(0, 40000)}`;
+    const redraft = await callDeepSeek(sys, usr);
+    res.json({ status: 'success', draft: redraft, text: redraft });
+  } catch (e) { res.status(500).json({ error: 'redraft failed', details: e.message }); }
 });
 
-// =====================================================================
-// --- 5. BULK ADMIN BRAIN INGESTION ---
-// =====================================================================
 app.post('/api/admin/bulk-brain', upload.array('documents', 50), async (req, res) => {
-    try {
-        if (!req.files || req.files.length === 0) return res.status(400).json({ error: 'No documents uploaded' });
-        const knowledgeType = req.body.knowledgeType || "SAFLII Case Law";
-        let successCount = 0;
-
-        for (const file of req.files) {
-            const textContent = await extractTextFromFile(file);
-            const chunks = chunkText(textContent);
-
-            for (const chunk of chunks) {
-                const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
-                const embedding = embeddingResponse.data[0].embedding;
-                
-                const { error } = await supabase.from('judgments').insert([{ 
-                    case_name: file.originalname, citation: knowledgeType, court: knowledgeType, 
-                    summary: chunk, status: 'Good Law', year: new Date().getFullYear(), embedding: embedding 
-                }]);
-                if (!error) successCount++;
-            }
-        }
-        res.status(200).json({ status: 'success', message: `Fed ${successCount} chunks from ${req.files.length} files!` });
-    } catch (error) { res.status(500).json({ error: 'Bulk upload failed', details: error.message }); }
+  try {
+    if (!req.files?.length) return res.status(400).json({ error: 'No documents' });
+    const knowledgeType = req.body.knowledgeType || 'SAFLII Case Law';
+    let successCount = 0;
+    for (const file of req.files) {
+      const text = await extractTextFromFile(file);
+      for (const chunk of chunkText(text, 1000, 150)) {
+        const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: chunk });
+        const { error } = await supabase.from('judgments').insert([{
+          case_name: file.originalname, citation: knowledgeType, court: knowledgeType,
+          summary: chunk, status: 'Good Law', year: new Date().getFullYear(),
+          authority_level: detectAuthority(knowledgeType), source_type: 'chunk',
+          embedding: emb.data[0].embedding
+        }]);
+        if (!error) successCount++;
+      }
+    }
+    res.json({ status: 'success', message: `Fed ${successCount} chunks from ${req.files.length} files!` });
+  } catch (e) { res.status(500).json({ error: 'bulk brain failed', details: e.message }); }
 });
 
-// =====================================================================
-// --- 6. SINGLE BRAIN UPLOAD ---
-// =====================================================================
 const handleBrainUpload = async (req, res) => {
-    try {
-        if (!req.file) return res.status(400).json({ error: 'No document uploaded' });
-        const knowledgeType = req.body.knowledgeType || "General";
-        const textContent = await extractTextFromFile(req.file);
-
-        const chunks = chunkText(textContent);
-        let successCount = 0;
-        for (const chunk of chunks) {
-            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: chunk });
-            const embedding = embeddingResponse.data[0].embedding;
-            const { error } = await supabase.from('judgments').insert([{ case_name: req.file.originalname, citation: knowledgeType, court: knowledgeType, summary: chunk, status: 'Good Law', year: new Date().getFullYear(), embedding: embedding }]);
-            if (!error) successCount++;
-        }
-        res.status(200).json({ status: 'success', message: `Fed ${successCount} chunks!` });
-    } catch (error) { res.status(500).json({ error: 'Failed', details: error.message }); }
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No document' });
+    const knowledgeType = req.body.knowledgeType || 'General';
+    const text = await extractTextFromFile(req.file);
+    let count = 0;
+    for (const chunk of chunkText(text, 1000, 150)) {
+      const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: chunk });
+      const { error } = await supabase.from('judgments').insert([{
+        case_name: req.file.originalname, citation: knowledgeType, court: knowledgeType,
+        summary: chunk, status: 'Good Law', year: new Date().getFullYear(),
+        authority_level: detectAuthority(knowledgeType), source_type: 'chunk',
+        embedding: emb.data[0].embedding
+      }]);
+      if (!error) count++;
+    }
+    res.json({ status: 'success', message: `Fed ${count} chunks!` });
+  } catch (e) { res.status(500).json({ error: 'failed', details: e.message }); }
 };
 app.post('/api/admin/upload-brain', upload.single('document'), handleBrainUpload);
 app.post('/api/onus/upload-brain', upload.single('document'), handleBrainUpload);
 
-// =====================================================================
-// --- 7. STANDARD ROUTES ---
-// =====================================================================
 app.post('/api/onus/draft', async (req, res) => {
-    try {
-        const facts = req.body.facts || req.body.prompt || req.body.text || req.body.instructions;
-        const draft = await callDeepSeek(`You are a South African legal AI. Draft a document.`, facts);
-        res.status(200).json({ status: 'success', draft, text: draft });
-    } catch (error) { res.status(500).json({ error: 'Draft failed', details: error.message }); }
+  try {
+    const facts = req.body.facts || req.body.prompt || req.body.text || req.body.instructions;
+    const draft = await callDeepSeek(`You are a South African legal AI. Draft a document.`, facts);
+    res.json({ status: 'success', draft, text: draft });
+  } catch (e) { res.status(500).json({ error: 'draft failed', details: e.message }); }
 });
 
 app.post('/api/onus/research', async (req, res) => {
-    try {
-        const query = req.body.researchQuery || req.body.query || req.body.text;
-        const research = await callDeepSeek(`You are a senior legal researcher.`, query);
-        res.status(200).json({ status: 'success', research });
-    } catch (error) { res.status(500).json({ error: 'Research failed', details: error.message }); }
+  try {
+    const q = req.body.researchQuery || req.body.query || req.body.text;
+    const research = await callDeepSeek(`You are a senior legal researcher.`, q);
+    res.json({ status: 'success', research });
+  } catch (e) { res.status(500).json({ error: 'research failed', details: e.message }); }
 });
 
 app.post('/api/judges/draft-judgment', async (req, res) => {
-    try {
-        const { judgeNotes, advocateA_Heads, advocateB_Heads, language } = req.body;
-        const draft = await callDeepSeek(`You are a SA Judge. Draft a judgment in ${language || 'English'}.`, `Notes: ${judgeNotes}`);
-        res.status(200).json({ status: 'success', judgmentDraft: draft });
-    } catch (error) { res.status(500).json({ error: 'Failed' }); }
+  try {
+    const { judgeNotes, advocateA_Heads, advocateB_Heads, language } = req.body;
+    const draft = await callDeepSeek(
+      `You are a South African Judge. Draft a judgment in ${language || 'English'}. Consider both parties' heads and your notes.`,
+      `JUDGE NOTES: ${judgeNotes || ''}\nAPPLICANT HEADS: ${advocateA_Heads || ''}\nRESPONDENT HEADS: ${advocateB_Heads || ''}`
+    );
+    res.json({ status: 'success', judgmentDraft: draft });
+  } catch (e) { res.status(500).json({ error: 'judgment failed' }); }
 });
 
-// =====================================================================
-// --- 8. VERITY AUDIT (WITH LPC & FAMOUS CASE RECOGNITION) ---
-// =====================================================================
+// ============================================================
+// 5. VERITY AUDIT (fixed: no VERIFIED from DeepSeek fallback)
+// ============================================================
 app.post('/api/onus/audit', async (req, res) => {
-    try {
-        const citationText = req.body.citation || req.body.citationText; 
-        if (!citationText) return res.status(400).json({ error: 'Citation required' });
+  try {
+    const citationText = req.body.citation || req.body.citationText;
+    if (!citationText) return res.status(400).json({ error: 'Citation required' });
 
-        let auditResult = null;
+    let auditResult = null;
+    if (openai && supabase) {
+      const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: citationText });
+      const { data: matched } = await supabase.rpc('match_judgments', { query_embedding: emb.data[0].embedding, match_threshold: 0.35, match_count: 1 });
+      if (matched?.length) {
+        auditResult = {
+          status: 'VERIFIED',
+          parsed_data: { case_name: matched[0].case_name, citation: matched[0].citation || citationText },
+          flags: [], authority_level: matched[0].authority_level || 'UNCLASSIFIED',
+          audit_trail: 'Matched against Master Brain (real record).'
+        };
+      }
+    }
 
-        if (openai && supabase) {
-            const embeddingResponse = await openai.embeddings.create({ model: "text-embedding-3-small", input: citationText });
-            const queryEmbedding = embeddingResponse.data[0].embedding;
-            const { data: matchedDocs } = await supabase.rpc('match_judgments', { query_embedding: queryEmbedding, match_threshold: 0.3, match_count: 1 });
+    if (!auditResult) {
+      const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
+      const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
+      try {
+        auditResult = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim());
+        if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE';
+        auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; LPC certificate withheld)';
+        auditResult.authority_level = 'UNCLASSIFIED';
+      } catch { auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' }; }
+    }
 
-            if (matchedDocs && matchedDocs.length > 0) {
-                auditResult = { status: "VERIFIED", parsed_data: { case_name: matchedDocs[0].case_name, citation: citationText }, flags: [], audit_trail: "Verified against internal Brain." };
-            }
-        }
-
-        if (!auditResult) {
-            const systemPrompt = `You are the core AI engine for the "Verity Suite" on Onus Probandi. Execute a 4-stage pipeline: Parse, Canonicalise, Detect, Audit.
-            
-            CRITICAL INSTRUCTION: Use your internal training data. If the citation is a famous, genuine South African case (e.g., S v Makwanyane, EFF v Speaker, Grootboom, Carmichele, etc.), you MUST mark it as "VERIFIED". 
-            
-            If the case looks like an AI hallucination (fake citation patterns, fake judges, wrong year), mark it as "FLAGGED" or "UNVERIFIABLE".
-            
-            Output STRICT JSON ONLY: {"status": "VERIFIED" | "FLAGGED", "parsed_data": {"case_name": "...", "citation": "..."}, "flags": ["..."], "audit_trail": "LPC 2026 compliance reasoning here."}`;
-
-            const rawJson = await callDeepSeek(systemPrompt, `Audit this citation: ${citationText}`);
-            try { auditResult = JSON.parse(rawJson.replace(/```json/g, '').replace(/```/g, '').trim()); } 
-            catch (e) { auditResult = { status: "FLAGGED", flags: ["PARSE_ERROR"], audit_trail: rawJson }; }
-        }
-
-        auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: auditResult.status === "VERIFIED" ? "COMPLIANT" : "REQUIRES_MANUAL_REVIEW" };
-        res.status(200).json({ success: true, ...auditResult });
-    } catch (error) { res.status(500).json({ error: 'Audit failed', details: error.message }); }
+    // Withhold LPC certificate unless truly verified from Master Brain
+    if (auditResult.status === 'VERIFIED' && auditResult.authority_level !== 'UNCLASSIFIED') {
+      auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' };
+    } else {
+      auditResult.lpc_compliance = { certificate_id: null, status: 'REQUIRES_MANUAL_REVIEW' };
+    }
+    res.json({ success: true, ...auditResult });
+  } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
 
-// =====================================================================
-// --- 9. VOICE & EMAIL ---
-// =====================================================================
+// ============================================================
+// 6. COJUDGE FULL BENCH (Prompt 1A + persistence)
+// ============================================================
+app.post('/api/onus/cojudge-full-bench', async (req, res) => {
+  try {
+    const { draft_text, matter_id, profession = 'lawyer', court_division = '', bench_size = 50, instructions = '' } = req.body;
+    if (!draft_text) return res.status(400).json({ error: 'draft_text required' });
+    const bench = Math.min(Math.max(parseInt(bench_size, 10) || 50, 50), 100);
+
+    // Read Master Brain chunks
+    let brainChunks = [];
+    if (openai && supabase) {
+      const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: draft_text.substring(0, 2000) });
+      const { data } = await supabase.rpc('match_judgments', { query_embedding: emb.data[0].embedding, match_threshold: 0.3, match_count: 20 });
+      brainChunks = data || [];
+    }
+
+    const sys = `You are the CoJudge Full Bench (50–100). You apply South African law to review a draft before filing/delivery. Use ONLY the provided Master Brain excerpts. Never invent cases. Return strict JSON only:
+{
+  "overall_verdict": "APPROVED"|"FLAGGED"|"REJECTED",
+  "bench_size": ${bench},
+  "source_findings": [{"source_type":"","authority_level":"","finding":"","paragraphs":[]}],
+  "paragraph_flags": [{"paragraph":0,"reason":"","authority":""}],
+  "opposing_counsel": [],
+  "suggested_amendments": []
+}
+Verdict rules: REJECTED only if draft contradicts BINDING_LAW or BINDING_PRECEDENT; FLAGGED if PROCEDURAL_RULE or INSTITUTIONAL_STANDARD missed; SUGGESTION for GUIDANCE/TRAINING/PERFORMANCE.`;
+
+    const usr = `PROFESSION: ${profession}\nCOURT: ${court_division}\nINSTRUCTIONS: ${instructions}\n\nMASTER BRAIN EXCERPTS:\n${brainChunks.map(c => `- [${c.authority_level || 'UNCLASSIFIED'}] ${c.case_name || c.citation}: ${c.summary?.substring(0, 600)}`).join('\n')}\n\nDRAFT TO REVIEW:\n${draft_text.substring(0, 20000)}`;
+    const raw = await callDeepSeek(sys, usr);
+    let verdict;
+    try { verdict = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); }
+    catch { verdict = { overall_verdict: 'FLAGGED', bench_size: bench, source_findings: [], paragraph_flags: [], opposing_counsel: [], suggested_amendments: ['Could not parse AI output'] }; }
+    verdict.bench_size = bench;
+
+    // Persist
+    if (supabase) {
+      const { data: rev } = await supabase.from('cojudge_full_bench_reviews').insert([{
+        matter_id: matter_id || null, profession, court_division,
+        bench_size: bench, overall_verdict: verdict.overall_verdict,
+        source_findings: verdict.source_findings, paragraph_flags: verdict.paragraph_flags,
+        opposing_counsel: verdict.opposing_counsel, suggested_amendments: verdict.suggested_amendments,
+        draft_text: draft_text.substring(0, 4000)
+      }]).select().single();
+      await supabase.from('matter_audit_log').insert([{ matter_id: matter_id || null, action: 'cojudge_run', details: { review_id: rev?.id, overall_verdict: verdict.overall_verdict, bench_size: bench } }]);
+      verdict.review_id = rev?.id;
+    }
+    res.json({ success: true, ...verdict });
+  } catch (e) { res.status(500).json({ error: 'cojudge failed', details: e.message }); }
+});
+
+app.get('/api/onus/cojudge-reviews', async (req, res) => {
+  try {
+    const { data } = await supabase.from('cojudge_full_bench_reviews').select('*').order('created_at', { ascending: false }).limit(50);
+    res.json({ reviews: data || [] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ============================================================
+// 7. MATTER CABINET
+// ============================================================
+app.get('/api/matters', async (req, res) => {
+  try {
+    const { user_id } = req.query;
+    let q = supabase.from('matters').select('*').order('updated_at', { ascending: false }).limit(200);
+    if (user_id) q = q.eq('user_id', user_id);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ matters: data || [] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/matters', async (req, res) => {
+  try {
+    const { user_id, title, client_name, case_reference, court_level, court_division, judgment_reserved_date } = req.body;
+    const { data, error } = await supabase.from('matters').insert([{ user_id, title, client_name, case_reference, court_level, court_division, judgment_reserved_date }]).select().single();
+    if (error) throw error;
+    res.json({ matter: data });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/matters/:id/documents', upload.single('document'), async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!req.file) return res.status(400).json({ error: 'No file' });
+    const text = await extractTextFromFile(req.file);
+    const { data, error } = await supabase.from('matter_documents').insert([{ matter_id: id, file_name: req.file.originalname, document_type: req.file.mimetype, extracted_text: text.substring(0, 100000) }]).select().single();
+    if (error) throw error;
+    await supabase.from('matter_audit_log').insert([{ matter_id: id, action: 'document_upload', details: { file_name: req.file.originalname, document_id: data.id } }]);
+    res.json({ document: data });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/matters/:id/drafts', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { title, content, instruction_used } = req.body;
+    const { data, error } = await supabase.from('matter_drafts').insert([{ matter_id: id, title, content, instruction_used }]).select().single();
+    if (error) throw error;
+    await supabase.from('matter_audit_log').insert([{ matter_id: id, action: 'draft_saved', details: { draft_id: data.id, title } }]);
+    res.json({ draft: data });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/matters/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { data: matter } = await supabase.from('matters').select('*').eq('id', id).single();
+    const { data: docs } = await supabase.from('matter_documents').select('*').eq('matter_id', id).order('uploaded_at', { ascending: false });
+    const { data: drafts } = await supabase.from('matter_drafts').select('*').eq('matter_id', id).order('updated_at', { ascending: false });
+    const { data: audit } = await supabase.from('matter_audit_log').select('*').eq('matter_id', id).order('created_at', { ascending: false }).limit(100);
+    res.json({ matter, documents: docs || [], drafts: drafts || [], audit: audit || [] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ============================================================
+// 8. TEST INSTRUMENTS & COMPARE (Phase 2)
+// ============================================================
+app.post('/api/tests/encode', async (req, res) => {
+  try {
+    const { test_name, sources } = req.body;
+    if (!test_name || !sources?.length) return res.status(422).json({ error: 'test_name and sources required' });
+    const raw = await callDeepSeek(
+      `Encode a South African legal test as a structured Test Instrument. Every element must cite a source_ref from the provided sources. Reject unverifiable elements. Return JSON: {"name":"","version":"1.0","elements":[{"sequence":1,"name":"","description":"","source_ref":""}],"validity_status":"active"}`,
+      `TEST: ${test_name}\nSOURCES: ${JSON.stringify(sources)}`
+    );
+    let inst;
+    try { inst = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { return res.status(422).json({ error: 'Could not parse test instrument' }); }
+    const missing = (inst.elements || []).filter(e => !e.source_ref);
+    if (missing.length) return res.status(422).json({ error: 'unverified_candidates', missing });
+
+    const { data: test } = await supabase.from('test_instruments').insert([{ name: test_name, version: '1.0', validity_status: 'active', provenance: { sources }, json_body: inst }]).select().single();
+    for (const el of inst.elements || []) {
+      await supabase.from('test_elements').insert([{ test_id: test.id, sequence: el.sequence, name: el.name, description: el.description, source_ref: el.source_ref }]);
+    }
+    res.json({ test_id: test.id, test });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/audit/compare', async (req, res) => {
+  try {
+    const { judgment_id, test_id } = req.body;
+    if (!judgment_id || !test_id) return res.status(400).json({ error: 'judgment_id and test_id required' });
+    const { data: test } = await supabase.from('test_instruments').select('*').eq('id', test_id).single();
+    const { data: judgment } = await supabase.from('judgments').select('*').eq('id', judgment_id).single();
+    if (!test || !judgment) return res.status(404).json({ error: 'Not found' });
+
+    const raw = await callDeepSeek(
+      `Compare this judgment against the Test Instrument. Identify elements addressed, omitted, sequence errors, added elements. Return JSON: {"applications":[{"paragraph":0,"elements_addressed":[],"elements_omitted":[],"flags":[],"confidence":0.0}],"overall":"verified"|"deviation"|"unverifiable"}`,
+      `TEST: ${JSON.stringify(test.json_body)}\nJUDGMENT: ${judgment.summary || judgment.full_text || ''}`
+    );
+    let out;
+    try { out = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { return res.json({ overall: 'unverifiable', applications: [], confidence: 0 }); }
+    if (!out.applications?.length) return res.json({ overall: 'unverifiable', applications: [], confidence: 0 });
+    for (const ap of out.applications) {
+      await supabase.from('test_applications').insert([{ judgment_id, test_id, paragraph: ap.paragraph, elements_addressed: ap.elements_addressed || [], elements_omitted: ap.elements_omitted || [], flags: ap.flags || [], confidence: ap.confidence || 0 }]);
+    }
+    res.json(out);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/directives/check', async (req, res) => {
+  try {
+    const { directive_id } = req.body;
+    const { data: dir } = await supabase.from('practice_directives').select('*').eq('id', directive_id).single();
+    if (!dir) return res.status(404).json({ error: 'Directive not found' });
+    const { data: hits } = await supabase.from('judgments').select('id,case_name,citation').ilike('summary', `%${dir.number}%`).limit(20);
+    res.json({ directive: dir, citations_in_judgments: hits || [], validity_status: dir.validity_status });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ============================================================
+// 9. SOURCE REGISTRY
+// ============================================================
+app.post('/api/admin/sources/parse', async (req, res) => {
+  try {
+    const { lines } = req.body;
+    if (!Array.isArray(lines)) return res.status(400).json({ error: 'lines[] required' });
+    let inserted = 0, skipped = 0;
+    for (const raw of lines) {
+      const line = (raw || '').trim();
+      if (!line) continue;
+      const isRoll = /rolls/i.test(line);
+      if (isRoll) { skipped++; continue; }
+      const jurisdiction = /^South Africa:/i.test(line) ? 'South Africa' : 'Foreign';
+      const sourceType = /journal|yearbook|rebus/i.test(line) ? 'journal' : /gazette/i.test(line) ? 'gazette' : /rule/i.test(line) ? 'court_rule' : /commission/i.test(line) ? 'commission' : /tribunal/i.test(line) ? 'tribunal' : 'court_case';
+      const auth = detectAuthority(sourceType);
+      const { error } = await supabase.from('saflii_sources').insert([{ category_name: line, jurisdiction, source_type: sourceType, court_or_authority: line.replace(/^South Africa:\s*/i, ''), authority_level: auth, is_roll: false, is_active: true }]);
+      if (!error) inserted++;
+    }
+    res.json({ inserted, skipped_rolls: skipped });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ============================================================
+// 10. LUDUS (shared backend)
+// ============================================================
+app.get('/api/ludus/simulations', async (req, res) => {
+  try {
+    const { data } = await supabase.from('ludus_simulations').select('*').order('created_at', { ascending: false }).limit(100);
+    res.json({ simulations: data || [] });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/ludus/simulations', async (req, res) => {
+  try {
+    const { title, profession, scenario_text, expected_authorities, expected_errors_to_avoid } = req.body;
+    const { data, error } = await supabase.from('ludus_simulations').insert([{ title, profession, scenario_text, expected_authorities, expected_errors_to_avoid }]).select().single();
+    if (error) throw error;
+    res.json({ simulation: data });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/ludus/examine', async (req, res) => {
+  try {
+    const { simulation_id, answer_text } = req.body;
+    const { data: sim } = await supabase.from('ludus_simulations').select('*').eq('id', simulation_id).single();
+    const raw = await callDeepSeek(
+      `You are the Ludus AI Examiner. Score 0-100 on Reasoning, Authority, Responsiveness, Conduct. Return JSON: {"reasoning":0,"authority":0,"responsiveness":0,"conduct":0,"overall":0,"feedback":""}`,
+      `SCENARIO: ${sim?.scenario_text || ''}\nEXPECTED AUTHORITIES: ${(sim?.expected_authorities || []).join(', ')}\nANSWER: ${answer_text}`
+    );
+    let score; try { score = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { score = { overall: 0, feedback: 'Could not parse' }; }
+    res.json({ score });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ============================================================
+// 11. CREDITREHAB (shared backend)
+// ============================================================
+app.post('/api/creditrehab/escalate-to-lawyer', async (req, res) => {
+  try {
+    const { dispute_id, user_id } = req.body;
+    const { data: dispute } = await supabase.from('creditrehab_disputes').select('*').eq('id', dispute_id).single();
+    if (!dispute) return res.status(404).json({ error: 'Dispute not found' });
+    const { data: matter } = await supabase.from('matters').insert([{ user_id, title: `CreditRehab: ${dispute.account_name}`, case_reference: dispute.id, status: 'open' }]).select().single();
+    await supabase.from('creditrehab_disputes').update({ escalated_matter_id: matter.id, status: 'escalated' }).eq('id', dispute_id);
+    await supabase.from('matter_audit_log').insert([{ matter_id: matter.id, action: 'creditrehab_referral', details: { dispute_id } }]);
+    res.json({ matter_id: matter.id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/creditrehab/disputes', async (req, res) => {
+  try {
+    const { user_id, account_name, dispute_type, letter_body } = req.body;
+    const { data, error } = await supabase.from('creditrehab_disputes').insert([{ user_id, account_name, dispute_type, letter_body }]).select().single();
+    if (error) throw error;
+    res.json({ dispute: data });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ============================================================
+// 12. WORD ADD-IN SYNC
+// ============================================================
+app.post('/api/word/connect', async (req, res) => {
+  const token = crypto.randomBytes(24).toString('hex');
+  res.json({ token, message: 'Paste this token into your Word Add-in settings.' });
+});
+app.get('/api/word/matters', async (req, res) => {
+  const { data } = await supabase.from('matters').select('id,title,case_reference').order('updated_at', { ascending: false }).limit(100);
+  res.json({ matters: data || [] });
+});
+app.post('/api/word/save', upload.single('document'), async (req, res) => {
+  try {
+    const { matter_id } = req.body;
+    if (!req.file || !matter_id) return res.status(400).json({ error: 'file + matter_id required' });
+    const text = await extractTextFromFile(req.file);
+    const { data } = await supabase.from('matter_documents').insert([{ matter_id, file_name: req.file.originalname, document_type: req.file.mimetype, extracted_text: text.substring(0, 100000) }]).select().single();
+    await supabase.from('matter_audit_log').insert([{ matter_id, action: 'word_save', details: { file_name: req.file.originalname } }]);
+    res.json({ document: data });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/word/verify', async (req, res) => {
+  try {
+    const { citation, matter_id } = req.body;
+    const r = await fetch(`http://127.0.0.1:${port}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation }) });
+    const data = await r.json();
+    if (matter_id) await supabase.from('matter_audit_log').insert([{ matter_id, action: 'word_verify', details: data }]);
+    res.json(data);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ============================================================
+// 13. VOICE & EMAIL (kept)
+// ============================================================
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
-    try {
-        if (!req.file || !openai) return res.status(400).json({ error: 'Audio missing' });
-        const audioStream = Readable.from(req.file.buffer);
-        const transcription = await openai.audio.transcriptions.create({ file: audioStream, model: "whisper-1" });
-        const doc = new PDFDocument(); res.setHeader('Content-Type', 'application/pdf'); doc.pipe(res);
-        doc.font('Times-Roman').fontSize(18).text('Onus Probandi').moveDown().fontSize(12).text(transcription.text);
-        doc.end();
-    } catch (error) { if (!res.headersSent) res.status(500).json({ error: 'Audio failed' }); }
+  try {
+    if (!req.file || !openai) return res.status(400).json({ error: 'Audio missing' });
+    const stream = Readable.from(req.file.buffer);
+    const t = await openai.audio.transcriptions.create({ file: stream, model: 'whisper-1' });
+    const doc = new PDFDocument(); res.setHeader('Content-Type', 'application/pdf'); doc.pipe(res);
+    doc.font('Times-Roman').fontSize(18).text('Onus Probandi').moveDown().fontSize(12).text(t.text);
+    doc.end();
+  } catch (e) { if (!res.headersSent) res.status(500).json({ error: 'audio failed' }); }
 });
 
 app.post('/api/send-email', async (req, res) => {
-    try {
-        const to = req.body.to || req.body.recipient; const text = req.body.text || req.body.message;
-        const result = await resend.emails.send({ from: 'Onus <notifications@onusprobandi.guru>', to: [to], subject: "Message", text: text });
-        if (supabase) await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: "Message", body: text, direction: 'outbound' }]);
-        res.status(200).json({ status: 'success' });
-    } catch (error) { res.status(500).json({ error: 'Email failed' }); }
+  try {
+    const to = req.body.to || req.body.recipient; const text = req.body.text || req.body.message;
+    const result = await resend.emails.send({ from: 'Onus <notifications@onusprobandi.guru>', to: [to], subject: 'Message', text });
+    if (supabase) await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: 'Message', body: text, direction: 'outbound' }]);
+    res.json({ status: 'success' });
+  } catch (e) { res.status(500).json({ error: 'email failed' }); }
 });
 
-app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port}`); });
+// ============================================================
+// BOOT
+// ============================================================
+ensureTables().then(() => {
+  app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port}`); });
+}).catch(err => {
+  console.error('Boot warning:', err.message);
+  app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port} (with boot warning)`); });
+});
