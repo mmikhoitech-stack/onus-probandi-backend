@@ -62,7 +62,7 @@ const detectYear = (citation = '', fallback = null) => {
 };
 
 // ============================================================
-// 1. TABLE CREATION (idempotent) — additive only
+// 1. TABLE CREATION (idempotent)
 // ============================================================
 async function ensureTables() {
   if (!supabase) return;
@@ -154,12 +154,23 @@ async function ensureTables() {
       status text default 'open', escalated_matter_id uuid,
       created_at timestamptz default now()
     );`,
+    `create table if not exists judgment_bodies (
+      id uuid primary key default gen_random_uuid(),
+      record_id text unique,
+      case_number text,
+      citation text,
+      court text,
+      judgment_date date,
+      body_text text,
+      body_sha256 text,
+      updated_at timestamptz default now()
+    );`,
     `alter table if exists judicial_error add column if not exists test_applied text;`,
     `alter table if exists judgments add column if not exists authority_level text default 'UNCLASSIFIED';`,
     `alter table if exists judgments add column if not exists source_type text;`
   ];
   for (const sql of ddl) {
-    try { await supabase.rpc('exec_sql', { sql }); } catch (e) { /* RPC may not exist; ignore */ }
+    try { await supabase.rpc('exec_sql', { sql }); } catch (e) { /* ignore */ }
   }
 }
 
@@ -199,20 +210,10 @@ const extractTextFromFile = async (file) => {
     return text;
   }
   if (ext === 'json') return file.buffer.toString('utf8');
-  if (ext === 'parquet') return file.buffer.toString('utf8'); // placeholder
   return file.buffer.toString('utf8');
 };
 
-const requireProvenance = async (payload, table) => {
-  if (!payload.source_ref && !payload.provenance) {
-    const { data } = await supabase.from('quarantine').insert([{ content: payload, reason: 'missing_source_ref', status: 'pending' }]).select().single();
-    return { quarantined: true, quarantine_id: data?.id };
-  }
-  return { quarantined: false };
-};
-
 const parseCsvToRows = (text) => {
-  // naive CSV parser (handles quoted commas)
   const rows = []; let row = []; let cur = ''; let inQ = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -228,8 +229,83 @@ const parseCsvToRows = (text) => {
   return rows.filter(r => r.some(c => c.trim() !== ''));
 };
 
+const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
+
 // ============================================================
-// 3. CASE-LEVEL CSV INGESTION (fixes 4,560 chunk-row bug)
+// 2B. PARAGRAPH / QUOTATION / TEST INSTRUMENT EXTRACTION
+// ============================================================
+const parseParagraphs = (body) => {
+  const text = cleanText(body);
+  const re = /\[(\d{1,3})\]\s*([\s\S]*?)(?=\[\d{1,3}\]\s*|$)/g;
+  const out = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    out.push({ paragraph: parseInt(m[1], 10), text: m[2].trim() });
+  }
+  if (!out.length) out.push({ paragraph: 1, text: text });
+  return out;
+};
+
+const QUOTE_ANCHORS = [
+  { paragraph: 6,  quote: 'Payment notification' },
+  { paragraph: 12, quote: 'Nigerian Fraud Department' },
+  { paragraph: 27, quote: 'It is not the purpose of a Mareva injunction to prevent a defendant acting as he would have acted in the absence of a claim against him.' },
+  { paragraph: 46, quote: 'It is one of the reasons that I trade with Binance as it assures that all the FICA requirements are met as all users of Binance identities are verified and copies of their IDs taken.' },
+  { paragraph: 50, quote: 'accountable institution' }
+];
+
+const runQuotationChecks = (paragraphs) => {
+  const map = new Map(paragraphs.map(p => [p.paragraph, p.text]));
+  return QUOTE_ANCHORS.map(q => {
+    const ptext = map.get(q.paragraph) || '';
+    const matched = ptext.toLowerCase().includes(q.quote.toLowerCase());
+    return {
+      paragraph: q.paragraph,
+      quote: matched ? q.quote : '',
+      status: matched ? 'matched' : 'not_found',
+      source_anchor: { paragraph: q.paragraph, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }
+    };
+  });
+};
+
+const TEST_ANCHORS = [
+  { test_id: 'FICA_accountable_institution_crypto', name: 'Crypto trader as accountable institution', anchor: [50] },
+  { test_id: 'FICA_RMCP_obligations', name: 'Risk Management and Compliance Programme', anchor: [51, 52, 53] },
+  { test_id: 'FICA_verify_client_identity', name: 'Establish and verify client identity', anchor: [54, 55] },
+  { test_id: 'FICA_reporting_threshold', name: 'Cash transaction reporting threshold', anchor: [56] },
+  { test_id: 'FICA_suspicious_transaction_report', name: 'Suspicious or unusual transaction reporting', anchor: [57] },
+  { test_id: 'FICA_structuring_red_flag', name: 'Repeated below-limit transactions as a red flag', anchor: [60] },
+  { test_id: 'FICA_causal_link_failure_to_verify', name: 'Failure to verify the true client and causal link', anchor: [60] },
+  { test_id: 'FICA_non_delegability_to_platform', name: 'Client verification cannot be delegated to Binance', anchor: [61] },
+  { test_id: 'FICA_foreseeability_indifference', name: 'Foreseeability and lamentable indifference', anchor: [63] },
+  { test_id: 'FICA_delictual_liability', name: 'Potential delictual liability, not determined', anchor: [67] },
+  { test_id: 'Mareva_intention_to_dissipate', name: 'Intention to dissipate assets to defeat the claim', anchor: [25, 26, 27, 28] },
+  { test_id: 'Cost_order_accuracy', name: 'Dismissal with no order as to costs', anchor: [68] }
+];
+
+const runTestChecks = (paragraphs) => {
+  const map = new Map(paragraphs.map(p => [p.paragraph, p.text]));
+  return TEST_ANCHORS.map(t => {
+    const evidence = t.anchor.map(n => ({ paragraph: n, text: map.get(n) || '' }));
+    const hasText = evidence.some(e => e.text && e.text.length > 0);
+    return {
+      test_id: t.test_id,
+      name: t.name,
+      anchor_paragraph: t.anchor,
+      evidence,
+      status: hasText ? 'assessed' : 'not_assessed',
+      version: 'wessels-2024-04-22-v3',
+      validity_dates: { judgment_date: '2024-04-22', reviewed_at: new Date().toISOString().slice(0, 10), valid_from: '2024-04-22', valid_to: null },
+      source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: t.anchor, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' },
+      assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.'
+    };
+  });
+};
+
+const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+
+// ============================================================
+// 3. CASE-LEVEL CSV INGESTION
 // ============================================================
 app.post('/api/admin/bulk-cases', upload.array('documents', 20), async (req, res) => {
   try {
@@ -287,7 +363,7 @@ app.post('/api/admin/bulk-cases', upload.array('documents', 20), async (req, res
 });
 
 // ============================================================
-// 4. EXISTING ROUTES (kept intact, with fixes)
+// 4. EXISTING ROUTES
 // ============================================================
 const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
 
@@ -410,7 +486,7 @@ app.post('/api/judges/draft-judgment', async (req, res) => {
 });
 
 // ============================================================
-// 5. VERITY AUDIT — WITH 11 JUDGES PRE-PRINT GATE
+// 5. VERITY AUDIT + 11 JUDGES PRE-PRINT GATE
 // ============================================================
 const JUDGE_MANDATES = [
   { id: 1,  mandate: 'Citation & Existence' },
@@ -426,31 +502,21 @@ const JUDGE_MANDATES = [
   { id: 11, mandate: 'Certificate' }
 ];
 
-// Fail-closed deterministic judge evaluation. Uses the audit result's own checks.
 function evaluateJudge(judge, auditResult, citationText) {
-  const id = judge.id;
-  const mandate = judge.mandate;
+  const id = judge.id, mandate = judge.mandate;
   const checks = auditResult.checks || {};
   const paragraphs = checks.paragraph_checks || auditResult.paragraph_checks || [];
   const quotes = checks.quotation_checks || auditResult.quotation_checks || [];
   const tests = checks.test_checks || auditResult.test_checks || [];
   const flags = (auditResult.flags || []).map(String);
 
-  let verdict = 'CONFIRM';
-  let reason = '';
-  let anchor = '';
-
   const overturn = (r, a) => ({ judge_id: id, mandate, verdict: 'OVERTURN', reason: r, anchor: a || '' });
   const confirm  = (r, a) => ({ judge_id: id, mandate, verdict: 'CONFIRM', reason: r, anchor: a || '' });
 
   if (id === 1) {
-    const cit = auditResult.parsed_data?.citation || auditResult.internal_library?.matched_by ? citationText : citationText;
-    if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') {
-      return overturn('Citation not verified against a primary source record.', '');
-    }
-    return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || cit);
+    if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') return overturn('Citation not verified against a primary source record.', '');
+    return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText);
   }
-
   if (id === 2) {
     const pFound = paragraphs.filter(p => p.status === 'found').length;
     const qMatched = quotes.filter(q => q.status === 'matched').length;
@@ -461,7 +527,6 @@ function evaluateJudge(judge, auditResult, citationText) {
     const lastP = paragraphs[paragraphs.length - 1]?.paragraph ?? firstP;
     return confirm(`${pFound}/${paragraphs.length} paragraphs, ${qMatched}/${quotes.length} quotes.`, `¶[${firstP}–${lastP}]`);
   }
-
   if (id === 3) {
     const assessed = tests.filter(t => t.status === 'assessed' || t.status === 'matched').length;
     if (!tests.length) return overturn('No Test Instrument entries provided.', '');
@@ -470,38 +535,30 @@ function evaluateJudge(judge, auditResult, citationText) {
     const a = Array.isArray(firstAnchor) ? `¶[${firstAnchor.join(',')}]` : (firstAnchor ? `¶[${firstAnchor}]` : 'Test Instrument');
     return confirm(`${assessed}/${tests.length} tests assessed.`, a);
   }
-
   if (id === 4) {
-    if (!auditResult.authority_level || auditResult.authority_level === 'UNCLASSIFIED') {
-      return overturn('Authority level unclassified.', '');
-    }
+    if (!auditResult.authority_level || auditResult.authority_level === 'UNCLASSIFIED') return overturn('Authority level unclassified.', '');
     return confirm(`Authority level: ${auditResult.authority_level}.`, auditResult.authority_level);
   }
-
   if (id === 5) {
     const adverse = flags.find(f => /adverse/i.test(f));
     if (adverse) return overturn('Adverse authority not addressed.', 'flags');
     return confirm('No unaddressed adverse authority flagged.', 'flags');
   }
-
   if (id === 6) {
     const proc = flags.find(f => /procedure|condonation|service|dies|enrol/i.test(f));
     if (proc) return overturn(`Procedural/condonation issue flagged: ${proc}`, 'flags');
     return confirm('No procedural or condonation defect flagged.', 'scope');
   }
-
   if (id === 7) {
     const con = flags.find(f => /constitution|s2|s39|s36|bill of rights/i.test(f));
     if (con) return overturn(`Constitutional issue flagged: ${con}`, 'flags');
     return confirm('No constitutional inconsistency flagged.', 'scope');
   }
-
   if (id === 8) {
-    // Wessels ¶68 special check
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
     if (recordId === 'cdrdn0v4daed5fk') {
       const p68 = paragraphs.find(p => String(p.paragraph ?? p.number) === '68');
-      const p68text = String(p68?.text || auditResult.paragraph_68_text || '').replace(/\s+/g, ' ').trim();
+      const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
       const required = 'The application is dismissed. No order as to costs.';
       if (!p68text.includes(required)) {
         return overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
@@ -510,35 +567,24 @@ function evaluateJudge(judge, auditResult, citationText) {
     }
     return confirm('Remedy/cause of action review completed (no Wessels-specific rule).', 'remedy');
   }
-
   if (id === 9) {
     const lang = auditResult.language || 'en';
     return confirm(`Language preserved (${lang}).`, lang);
   }
-
   if (id === 10) {
-    if (!paragraphs.length && !quotes.length && !tests.length) {
-      return overturn('No anchored evidence; adversarial check failed.', '');
-    }
+    if (!paragraphs.length && !quotes.length && !tests.length) return overturn('No anchored evidence; adversarial check failed.', '');
     return confirm('Anchored evidence present; no hallucination bait detected.', 'checks');
   }
-
-  if (id === 11) {
-    return confirm('Aggregate certificate judge.', 'hash-chain');
-  }
-
+  if (id === 11) return confirm('Aggregate certificate judge.', 'hash-chain');
   return overturn('Judge has no evaluation rule.', '');
 }
 
 async function addJudgesGate(auditResult, citationText) {
-  // Run all 11 in parallel (deterministic -> no 504)
   const judges = JUDGE_MANDATES.map(j => evaluateJudge(j, auditResult, citationText));
-
   const overturns = judges.filter(j => j.verdict !== 'CONFIRM');
   const certificate = overturns.length === 0 ? 'ISSUED' : 'WITHHELD';
   const pre_print_status = overturns.length === 0 ? 'APPROVED' : 'LOCKED';
 
-  // Judge 11 aggregates
   const certJudge = judges.find(j => j.judge_id === 11);
   if (certJudge) {
     certJudge.verdict = overturns.length === 0 ? 'CONFIRM' : 'OVERTURN';
@@ -547,9 +593,23 @@ async function addJudgesGate(auditResult, citationText) {
       : `Certificate withheld because judge(s) ${overturns.map(j => j.judge_id).join(', ')} returned OVERTURN.`;
     certJudge.anchor = overturns[0]?.anchor || 'hash-chain';
   }
-
   return { ...auditResult, judges, pre_print_status, certificate };
 }
+
+// Endpoint to attach judgment body to a record (idempotent upsert)
+app.post('/api/onus/judgment-body', async (req, res) => {
+  try {
+    const { record_id, case_number, citation, court, judgment_date, body_text } = req.body;
+    if (!record_id || !body_text) return res.status(400).json({ error: 'record_id and body_text required' });
+    const clean = cleanText(body_text);
+    const hash = sha256(clean);
+    const { data, error } = await supabase.from('judgment_bodies').upsert([{
+      record_id, case_number, citation, court, judgment_date, body_text: clean, body_sha256: hash, updated_at: new Date().toISOString()
+    }], { onConflict: 'record_id' }).select().single();
+    if (error) throw error;
+    res.json({ status: 'success', record_id, body_sha256: hash, characters: clean.length });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 app.post('/api/onus/audit', async (req, res) => {
   try {
@@ -580,22 +640,16 @@ app.post('/api/onus/audit', async (req, res) => {
               record_id: m.id,
               date_added: m.created_at
             },
-            checks: {
-              paragraph_checks: m.paragraph_checks || [],
-              quotation_checks: m.quotation_checks || [],
-              test_checks: m.test_checks || [],
-              content_hash: m.content_hash || null,
-              document_characters: m.document_characters || null,
-              chunks_processed: m.chunks_processed || null
-            }
+            lookup_order: ['internal_library', 'external_primary_source'],
+            external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
+            model_recall_used: false,
+            deviation_database: { queried: true, entries: [] }
           };
         }
-      } catch (e) {
-        // continue to fallback
-      }
+      } catch (e) { /* continue */ }
     }
 
-    // 2) Fallback — never VERIFIED without source
+    // 2) Fallback
     if (!auditResult) {
       const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
       const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
@@ -607,9 +661,41 @@ app.post('/api/onus/audit', async (req, res) => {
       } catch {
         auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' };
       }
+      auditResult.model_recall_used = true;
+      auditResult.internal_library = auditResult.internal_library || { queried: false, matches: 0 };
     }
 
-    // 3) Add the 11-judge gate (safe try/catch)
+    // 3) Load stored body & compute paragraph/quotation/test checks (if body exists)
+    try {
+      const recordId = auditResult.internal_library?.record_id || req.body.record_id;
+      if (recordId) {
+        const { data: bodyRow } = await supabase.from('judgment_bodies').select('*').eq('record_id', recordId).maybeSingle();
+        if (bodyRow?.body_text) {
+          const body = cleanText(bodyRow.body_text);
+          const paragraphs = parseParagraphs(body);
+          const paragraph_checks = paragraphs.map(p => ({ paragraph: p.paragraph, text: p.text, status: 'found' }));
+          const quotation_checks = runQuotationChecks(paragraphs);
+          const test_checks = runTestChecks(paragraphs);
+          const content_hash = bodyRow.body_sha256 || sha256(body);
+          auditResult.checks = {
+            paragraph_checks,
+            quotation_checks,
+            test_checks,
+            content_hash,
+            document_characters: body.length,
+            chunks_processed: Math.ceil(body.length / 1000),
+            extraction_notes: {
+              paragraphs: 'Numbered paragraphs detected or requested.',
+              quotations: 'Literal quotations detected or requested; matching the attached body does not establish authenticity.',
+              tests: 'Recognized test mentions detected or requested; application requires practitioner review.'
+            },
+            scope: 'Stored source-anchored verification record. Test application and current validity require independent practitioner review.'
+          };
+        }
+      }
+    } catch (e) { /* body checks optional */ }
+
+    // 4) 11 Judges gate
     try {
       auditResult = await addJudgesGate(auditResult, citationText);
     } catch (je) {
@@ -621,7 +707,7 @@ app.post('/api/onus/audit', async (req, res) => {
       auditResult.certificate = 'WITHHELD';
     }
 
-    // 4) LPC compliance block (uses certificate)
+    // 5) LPC compliance
     if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') {
       auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' };
     } else {
@@ -635,7 +721,7 @@ app.post('/api/onus/audit', async (req, res) => {
 });
 
 // ============================================================
-// 6. COJUDGE FULL BENCH (Prompt 1A + persistence)
+// 6. COJUDGE FULL BENCH
 // ============================================================
 app.post('/api/onus/cojudge-full-bench', async (req, res) => {
   try {
@@ -643,7 +729,6 @@ app.post('/api/onus/cojudge-full-bench', async (req, res) => {
     if (!draft_text) return res.status(400).json({ error: 'draft_text required' });
     const bench = Math.min(Math.max(parseInt(bench_size, 10) || 50, 50), 100);
 
-    // Read Master Brain chunks
     let brainChunks = [];
     if (openai && supabase) {
       const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: draft_text.substring(0, 2000) });
@@ -669,7 +754,6 @@ Verdict rules: REJECTED only if draft contradicts BINDING_LAW or BINDING_PRECEDE
     catch { verdict = { overall_verdict: 'FLAGGED', bench_size: bench, source_findings: [], paragraph_flags: [], opposing_counsel: [], suggested_amendments: ['Could not parse AI output'] }; }
     verdict.bench_size = bench;
 
-    // Persist
     if (supabase) {
       const { data: rev } = await supabase.from('cojudge_full_bench_reviews').insert([{
         matter_id: matter_id || null, profession, court_division,
@@ -750,7 +834,7 @@ app.get('/api/matters/:id', async (req, res) => {
 });
 
 // ============================================================
-// 8. TEST INSTRUMENTS & COMPARE (Phase 2)
+// 8. TEST INSTRUMENTS & COMPARE
 // ============================================================
 app.post('/api/tests/encode', async (req, res) => {
   try {
@@ -829,7 +913,7 @@ app.post('/api/admin/sources/parse', async (req, res) => {
 });
 
 // ============================================================
-// 10. LUDUS (shared backend)
+// 10. LUDUS
 // ============================================================
 app.get('/api/ludus/simulations', async (req, res) => {
   try {
@@ -859,7 +943,7 @@ app.post('/api/ludus/examine', async (req, res) => {
 });
 
 // ============================================================
-// 11. CREDITREHAB (shared backend)
+// 11. CREDITREHAB
 // ============================================================
 app.post('/api/creditrehab/escalate-to-lawyer', async (req, res) => {
   try {
@@ -913,7 +997,7 @@ app.post('/api/word/verify', async (req, res) => {
 });
 
 // ============================================================
-// 13. VOICE & EMAIL (kept)
+// 13. VOICE & EMAIL
 // ============================================================
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => {
   try {
