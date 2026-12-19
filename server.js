@@ -554,6 +554,17 @@ app.post('/api/word/verify', async (req, res) => { try { const { citation, matte
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => { try { if (!req.file || !openai) return res.status(400).json({ error: 'Audio missing' }); const stream = Readable.from(req.file.buffer); const t = await openai.audio.transcriptions.create({ file: stream, model: 'whisper-1' }); const doc = new PDFDocument(); res.setHeader('Content-Type', 'application/pdf'); doc.pipe(res); doc.font('Times-Roman').fontSize(18).text('Onus Probandi').moveDown().fontSize(12).text(t.text); doc.end(); } catch (e) { if (!res.headersSent) res.status(500).json({ error: 'audio failed' }); } });
 app.post('/api/send-email', async (req, res) => { try { const to = req.body.to || req.body.recipient; const text = req.body.text || req.body.message; await resend.emails.send({ from: 'Onus <notifications@onusprobandi.guru>', to: [to], subject: 'Message', text }); if (supabase) await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: 'Message', body: text, direction: 'outbound' }]); res.json({ status: 'success' }); } catch (e) { res.status(500).json({ error: 'email failed' }); } });
 
+// ===== ADDED: root health route (fixes "Cannot GET /") =====
+app.get('/', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'Onus Probandi backend',
+    version: '1.0.0',
+    routes: ['/api/onus/audit', '/api/onus/library', '/api/matters', '/api/ludus/simulations', '/api/onus/cojudge-reviews']
+  });
+});
+// ===== END ADDED =====
+
 // ===== EXPORTS =====
 module.exports = {
   app,
