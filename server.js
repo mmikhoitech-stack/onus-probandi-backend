@@ -270,17 +270,19 @@ CRYPTOCURRENCY TRADERS AND FICA
 [68] Despite the application failing by virtue of the aforesaid, the third respondent has clearly failed the applicant. His failure to verify her identity and his indifference to her loss in these circumstances is the reason why I make the cost order below:
 1. The application is dismissed.
 2. No order as to costs.
-LABUSCHAGNE AJ
+LABUSCHAGNE J
 ACTING JUDGE OF THE HIGH COURT`;
 
 async function seedWessels() {
   if (!supabase) return;
   try {
-    const { data: existing } = await supabase.from('judgment_bodies').select('record_id').eq('record_id', WESSELS_RECORD_ID).maybeSingle();
-    if (!existing) {
-      const clean = cleanText(WESSELS_BODY);
-      await supabase.from('judgment_bodies').insert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: WESSELS_COURT, judgment_date: '2024-04-22', body_text: clean, body_sha256: sha256(clean) }]);
-      console.log('Seeded Wessels judgment body.');
+    const clean = cleanText(WESSELS_BODY);
+    const hash = sha256(clean);
+    const { data: existing } = await supabase.from('judgment_bodies').select('record_id, body_text, body_sha256').eq('record_id', WESSELS_RECORD_ID).maybeSingle();
+    const bodyMissing = !existing || !existing.body_text || existing.body_text.length < 5000 || existing.body_sha256 !== hash;
+    if (bodyMissing) {
+      await supabase.from('judgment_bodies').upsert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: WESSELS_COURT, judgment_date: '2024-04-22', body_text: clean, body_sha256: hash, updated_at: new Date().toISOString() }], { onConflict: 'record_id' });
+      console.log('Seeded/Healed Wessels judgment body.');
     }
   } catch (e) { console.error('Seed warning:', e.message); }
 }
@@ -493,9 +495,16 @@ app.post('/api/onus/audit', async (req, res) => {
       const recordId = auditResult.internal_library?.record_id || req.body.record_id;
       if (recordId) {
         const { data: bodyRow } = await supabase.from('judgment_bodies').select('*').eq('record_id', recordId).maybeSingle();
-        if (bodyRow?.body_text) {
-          const body = cleanText(bodyRow.body_text); const paragraphs = parseParagraphs(body);
-          auditResult.checks = { paragraph_checks: paragraphs.map(p => ({ paragraph: p.paragraph, text: p.text, status: 'found' })), quotation_checks: runQuotationChecks(paragraphs), test_checks: runTestChecks(paragraphs), content_hash: bodyRow.body_sha256 || sha256(body), document_characters: body.length, chunks_processed: Math.ceil(body.length / 1000), extraction_notes: { paragraphs: 'Numbered paragraphs detected or requested.', quotations: 'Literal quotations detected or requested; matching the attached body does not establish authenticity.', tests: 'Recognized test mentions detected or requested; application requires practitioner review.' }, scope: 'Stored source-anchored verification record. Test application and current validity require independent practitioner review.' };
+        let bodyText = bodyRow?.body_text;
+        if (recordId === WESSELS_RECORD_ID && (!bodyText || bodyText.length < 5000)) {
+          bodyText = cleanText(WESSELS_BODY);
+          try {
+            await supabase.from('judgment_bodies').upsert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: WESSELS_COURT, judgment_date: '2024-04-22', body_text: bodyText, body_sha256: sha256(bodyText), updated_at: new Date().toISOString() }], { onConflict: 'record_id' });
+          } catch (he) {}
+        }
+        if (bodyText) {
+          const body = cleanText(bodyText); const paragraphs = parseParagraphs(body);
+          auditResult.checks = { paragraph_checks: paragraphs.map(p => ({ paragraph: p.paragraph, text: p.text, status: 'found' })), quotation_checks: runQuotationChecks(paragraphs), test_checks: runTestChecks(paragraphs), content_hash: bodyRow?.body_sha256 || sha256(body), document_characters: body.length, chunks_processed: Math.ceil(body.length / 1000), extraction_notes: { paragraphs: 'Numbered paragraphs detected or requested.', quotations: 'Literal quotations detected or requested; matching the attached body does not establish authenticity.', tests: 'Recognized test mentions detected or requested; application requires practitioner review.' }, scope: 'Stored source-anchored verification record. Test application and current validity require independent practitioner review.' };
         }
       }
     } catch (e) {}
