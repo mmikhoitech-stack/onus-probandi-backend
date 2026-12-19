@@ -437,11 +437,12 @@ function evaluateJudge(judge, auditResult, citationText) {
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
     if (recordId === WESSELS_RECORD_ID) {
       const p68 = paragraphs.find(p => String(p.paragraph ?? p.number) === '68');
-      // FIX: collapse newlines to spaces before the substring check, because ¶68 has
-      // "1. The application is dismissed.\n2. No order as to costs." — the \n broke includes().
-      const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '').replace(/\n+/g, ' ');
-      const required = 'The application is dismissed. No order as to costs.';
-      return p68text.includes(required) ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]') : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
+      // FIX: check the two required phrases separately — the \n and "2. " list marker
+      // between them broke the contiguous includes() check.
+      const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
+      const hasDismissed = p68text.includes('The application is dismissed');
+      const hasNoCosts = p68text.includes('No order as to costs');
+      return (hasDismissed && hasNoCosts) ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]') : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
     }
     return confirm('Remedy/cause of action review completed (no Wessels-specific rule).', 'remedy');
   }
