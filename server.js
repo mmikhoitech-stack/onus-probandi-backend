@@ -136,9 +136,11 @@ const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g,
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 
 // ===== 2B. PARAGRAPH / QUOTE / TEST EXTRACTION =====
+// FIX: paragraph regex now only matches [N] at start-of-line (or after a newline),
+// so bracketed citations like [17], [34], [1992] inside quoted text no longer split paragraphs.
 const parseParagraphs = (body) => {
   const text = cleanText(body);
-  const re = /\[(\d{1,3})\]\s*([\s\S]*?)(?=\[\d{1,3}\]\s*|$)/g;
+  const re = /(?:^|\n)\[(\d{1,3})\]\s+([\s\S]*?)(?=\n\[\d{1,3}\]\s+|$)/g;
   const out = []; let m;
   while ((m = re.exec(text)) !== null) out.push({ paragraph: parseInt(m[1], 10), text: m[2].trim() });
   if (!out.length) out.push({ paragraph: 1, text });
@@ -435,7 +437,9 @@ function evaluateJudge(judge, auditResult, citationText) {
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
     if (recordId === WESSELS_RECORD_ID) {
       const p68 = paragraphs.find(p => String(p.paragraph ?? p.number) === '68');
-      const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
+      // FIX: collapse newlines to spaces before the substring check, because ¶68 has
+      // "1. The application is dismissed.\n2. No order as to costs." — the \n broke includes().
+      const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '').replace(/\n+/g, ' ');
       const required = 'The application is dismissed. No order as to costs.';
       return p68text.includes(required) ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]') : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
     }
