@@ -136,8 +136,6 @@ const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g,
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 
 // ===== 2B. PARAGRAPH / QUOTE / TEST EXTRACTION =====
-// FIX: paragraph regex now only matches [N] at start-of-line (or after a newline),
-// so bracketed citations like [17], [34], [1992] inside quoted text no longer split paragraphs.
 const parseParagraphs = (body) => {
   const text = cleanText(body);
   const re = /(?:^|\n)\[(\d{1,3})\]\s+([\s\S]*?)(?=\n\[\d{1,3}\]\s+|$)/g;
@@ -413,7 +411,15 @@ function evaluateJudge(judge, auditResult, citationText) {
   const flags = (auditResult.flags || []).map(String);
   const overturn = (r, a) => ({ judge_id: id, mandate, verdict: 'OVERTURN', reason: r, anchor: a || '' });
   const confirm = (r, a) => ({ judge_id: id, mandate, verdict: 'CONFIRM', reason: r, anchor: a || '' });
-  if (id === 1) return String(auditResult.status || '').toUpperCase() === 'VERIFIED' ? confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText) : overturn('Citation not verified against a primary source record.', '');
+
+  // ===== HARD PRECONDITION: fail closed if citation not verified =====
+  const citationVerified = String(auditResult.status || '').toUpperCase() === 'VERIFIED' && Number(auditResult.internal_library?.matches || 0) > 0;
+  if (!citationVerified) {
+    return overturn('Hard precondition failed: citation not verified in primary-source library. All judges fail closed.', 'citation-existence-precondition');
+  }
+  // ===== END PRECONDITION =====
+
+  if (id === 1) return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText);
   if (id === 2) {
     const pFound = paragraphs.filter(p => p.status === 'found').length, qMatched = quotes.filter(q => q.status === 'matched').length;
     if (!paragraphs.length && !quotes.length) return overturn('No paragraph or quotation evidence provided.', '');
@@ -437,8 +443,6 @@ function evaluateJudge(judge, auditResult, citationText) {
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
     if (recordId === WESSELS_RECORD_ID) {
       const p68 = paragraphs.find(p => String(p.paragraph ?? p.number) === '68');
-      // FIX: check the two required phrases separately — the \n and "2. " list marker
-      // between them broke the contiguous includes() check.
       const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
       const hasDismissed = p68text.includes('The application is dismissed');
       const hasNoCosts = p68text.includes('No order as to costs');
@@ -460,6 +464,7 @@ async function addJudgesGate(auditResult, citationText) {
   if (certJudge) { certJudge.verdict = overturns.length === 0 ? 'CONFIRM' : 'OVERTURN'; certJudge.reason = overturns.length === 0 ? 'All judges confirmed; certificate issued and pre-print actions approved.' : `Certificate withheld because judge(s) ${overturns.map(j => j.judge_id).join(', ')} returned OVERTURN.`; certJudge.anchor = overturns[0]?.anchor || 'hash-chain'; }
   return { ...auditResult, judges, pre_print_status, certificate };
 }
+
 app.post('/api/onus/judgment-body', async (req, res) => {
   try {
     const { record_id, case_number, citation, court, judgment_date, body_text } = req.body;
@@ -470,6 +475,7 @@ app.post('/api/onus/judgment-body', async (req, res) => {
     res.json({ status: 'success', record_id, body_sha256: hash, characters: clean.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
 app.post('/api/onus/audit', async (req, res) => {
   try {
     const citationText = req.body.citation || req.body.citationText || req.body.query;
@@ -485,16 +491,19 @@ app.post('/api/onus/audit', async (req, res) => {
         }
       } catch (e) {}
     }
-    // ===== FIXED: exact match on Wessels case number (was includes() — substring bug) =====
     if (!auditResult && citationText.trim() === WESSELS_CASE_NUMBER) {
       auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
     }
-    // ===== END FIXED =====
     if (!auditResult) {
       const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
       const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
       try { auditResult = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE'; auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; LPC certificate withheld)'; auditResult.authority_level = 'UNCLASSIFIED'; } catch { auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' }; }
       auditResult.model_recall_used = true; auditResult.internal_library = auditResult.internal_library || { queried: false, matches: 0 };
+    }
+    // Ensure UNVERIFIABLE never has matches > 0
+    if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') {
+      auditResult.internal_library = auditResult.internal_library || { queried: true, matches: 0 };
+      auditResult.internal_library.matches = 0;
     }
     try {
       const recordId = auditResult.internal_library?.record_id || req.body.record_id;
@@ -503,9 +512,7 @@ app.post('/api/onus/audit', async (req, res) => {
         let bodyText = bodyRow?.body_text;
         if (recordId === WESSELS_RECORD_ID && (!bodyText || bodyText.length < 5000)) {
           bodyText = cleanText(WESSELS_BODY);
-          try {
-            await supabase.from('judgment_bodies').upsert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: WESSELS_COURT, judgment_date: '2024-04-22', body_text: bodyText, body_sha256: sha256(bodyText), updated_at: new Date().toISOString() }], { onConflict: 'record_id' });
-          } catch (he) {}
+          try { await supabase.from('judgment_bodies').upsert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: WESSELS_COURT, judgment_date: '2024-04-22', body_text: bodyText, body_sha256: sha256(bodyText), updated_at: new Date().toISOString() }], { onConflict: 'record_id' }); } catch (he) {}
         }
         if (bodyText) {
           const body = cleanText(bodyText); const paragraphs = parseParagraphs(body);
@@ -571,7 +578,7 @@ app.post('/api/word/verify', async (req, res) => { try { const { citation, matte
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => { try { if (!req.file || !openai) return res.status(400).json({ error: 'Audio missing' }); const stream = Readable.from(req.file.buffer); const t = await openai.audio.transcriptions.create({ file: stream, model: 'whisper-1' }); const doc = new PDFDocument(); res.setHeader('Content-Type', 'application/pdf'); doc.pipe(res); doc.font('Times-Roman').fontSize(18).text('Onus Probandi').moveDown().fontSize(12).text(t.text); doc.end(); } catch (e) { if (!res.headersSent) res.status(500).json({ error: 'audio failed' }); } });
 app.post('/api/send-email', async (req, res) => { try { const to = req.body.to || req.body.recipient; const text = req.body.text || req.body.message; await resend.emails.send({ from: 'Onus <notifications@onusprobandi.guru>', to: [to], subject: 'Message', text }); if (supabase) await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: 'Message', body: text, direction: 'outbound' }]); res.json({ status: 'success' }); } catch (e) { res.status(500).json({ error: 'email failed' }); } });
 
-// ===== ADDED: root health route (fixes "Cannot GET /") =====
+// ===== ROOT HEALTH ROUTE =====
 app.get('/', (req, res) => {
   res.json({
     status: 'ok',
@@ -580,7 +587,6 @@ app.get('/', (req, res) => {
     routes: ['/api/onus/audit', '/api/onus/library', '/api/matters', '/api/ludus/simulations', '/api/onus/cojudge-reviews']
   });
 });
-// ===== END ADDED =====
 
 // ===== EXPORTS =====
 module.exports = {
@@ -607,4 +613,14 @@ module.exports = {
 };
 
 // ===== BOOT =====
-ensureTables().then(async () => { await seedWessels(); app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port}`); }); }).catch(err => { console.error('Boot warning:', err.message); app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port} (with boot warning)`); }); });
+ensureTables().then(async () => {
+  await seedWessels();
+  app.listen(port, () => {
+    console.log(`Master Backend is LIVE on port ${port}`);
+  });
+}).catch(err => {
+  console.error('Boot warning:', err.message);
+  app.listen(port, () => {
+    console.log(`Master Backend is LIVE on port ${port} (with boot warning)`);
+  });
+});
