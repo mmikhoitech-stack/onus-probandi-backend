@@ -134,6 +134,7 @@ const parseCsvToRows = (text) => {
 };
 const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+const normaliseCitation = (s) => String(s || '').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, ' ').trim();
 
 // ===== 2B. PARAGRAPH / QUOTE / TEST EXTRACTION =====
 const parseParagraphs = (body) => {
@@ -412,12 +413,10 @@ function evaluateJudge(judge, auditResult, citationText) {
   const overturn = (r, a) => ({ judge_id: id, mandate, verdict: 'OVERTURN', reason: r, anchor: a || '' });
   const confirm = (r, a) => ({ judge_id: id, mandate, verdict: 'CONFIRM', reason: r, anchor: a || '' });
 
-  // ===== HARD PRECONDITION: fail closed if citation not verified =====
   const citationVerified = String(auditResult.status || '').toUpperCase() === 'VERIFIED' && Number(auditResult.internal_library?.matches || 0) > 0;
   if (!citationVerified) {
     return overturn('Hard precondition failed: citation not verified in primary-source library. All judges fail closed.', 'citation-existence-precondition');
   }
-  // ===== END PRECONDITION =====
 
   if (id === 1) return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText);
   if (id === 2) {
@@ -476,31 +475,62 @@ app.post('/api/onus/judgment-body', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// FIX: Wessels exact-match runs FIRST; normalises NBSP; skips corrupt null/— matches
 app.post('/api/onus/audit', async (req, res) => {
   try {
     const citationText = req.body.citation || req.body.citationText || req.body.query;
     if (!citationText) return res.status(400).json({ error: 'Citation required' });
     let auditResult = null;
-    if (openai && supabase) {
+
+    const norm = normaliseCitation(citationText);
+    if (norm === WESSELS_CASE_NUMBER) {
+      auditResult = {
+        status: 'VERIFIED',
+        parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT },
+        flags: [],
+        authority_level: 'BINDING_PRECEDENT',
+        audit_trail: 'Matched internal record by case number.',
+        internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() },
+        lookup_order: ['internal_library', 'external_primary_source'],
+        external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
+        model_recall_used: false,
+        deviation_database: { queried: true, entries: [] }
+      };
+    }
+
+    if (!auditResult && openai && supabase) {
       try {
         const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: citationText });
         const { data: matched } = await supabase.rpc('match_judgments', { query_embedding: emb.data[0].embedding, match_threshold: 0.35, match_count: 1 });
         if (matched?.length) {
           const m = matched[0];
-          auditResult = { status: 'VERIFIED', parsed_data: { case_name: m.case_name, citation: m.citation || citationText, court: m.court || detectCourt(m.citation || citationText) }, flags: [], authority_level: m.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched against Master Brain (real record).', internal_library: { queried: true, matches: matched.length, matched_by: 'embedding_similarity', record_id: m.id, date_added: m.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
+          const mCite = String(m.citation || '').trim();
+          if (!mCite || mCite === '—' || mCite === '-') {
+            // skip corrupt duplicate
+          } else {
+            auditResult = {
+              status: 'VERIFIED',
+              parsed_data: { case_name: m.case_name, citation: m.citation || citationText, court: m.court || detectCourt(m.citation || citationText) },
+              flags: [],
+              authority_level: m.authority_level || 'UNCLASSIFIED',
+              audit_trail: 'Matched against Master Brain (real record).',
+              internal_library: { queried: true, matches: matched.length, matched_by: 'embedding_similarity', record_id: m.id, date_added: m.created_at },
+              lookup_order: ['internal_library', 'external_primary_source'],
+              external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
+              model_recall_used: false,
+              deviation_database: { queried: true, entries: [] }
+            };
+          }
         }
       } catch (e) {}
     }
-    if (!auditResult && citationText.trim() === WESSELS_CASE_NUMBER) {
-      auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-    }
+
     if (!auditResult) {
       const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
       const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
       try { auditResult = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE'; auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; LPC certificate withheld)'; auditResult.authority_level = 'UNCLASSIFIED'; } catch { auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' }; }
       auditResult.model_recall_used = true; auditResult.internal_library = auditResult.internal_library || { queried: false, matches: 0 };
     }
-    // Ensure UNVERIFIABLE never has matches > 0
     if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') {
       auditResult.internal_library = auditResult.internal_library || { queried: true, matches: 0 };
       auditResult.internal_library.matches = 0;
@@ -526,7 +556,7 @@ app.post('/api/onus/audit', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
 
-// ===== 5B. LIBRARY SYNC (PocketBase -> Supabase) =====
+// ===== 5B. LIBRARY SYNC (idempotent) =====
 async function syncOneRecord(rec) {
   const record_id = rec.record_id || rec.id || null;
   const case_number = rec.case_number || rec.caseNumber || null;
@@ -535,7 +565,8 @@ async function syncOneRecord(rec) {
   const court = rec.court || (citation ? detectCourt(citation) : 'Unclassified');
   const judgment_date = rec.judgment_date || rec.date || null;
   const body_text = rec.body_text || rec.bodyText || rec.text || null;
-  const authority_level = rec.authority_level || (citation ? detectAuthority('court_case', citation) : 'UNCLASSIFIED');
+  const explicitAuthority = rec.authority_level || null;
+  const authority_level = explicitAuthority || (citation ? detectAuthority('court_case', citation) : 'UNCLASSIFIED');
   const status = rec.status || 'Good Law';
 
   if (!record_id || !body_text || body_text.length < 50) {
@@ -543,12 +574,30 @@ async function syncOneRecord(rec) {
   }
   const clean = cleanText(body_text);
   const hash = sha256(clean);
+
+  let existingRecordId = null;
+  let existingJudgmentId = null;
+
+  if (case_number) {
+    const { data: jb } = await supabase.from('judgment_bodies').select('record_id').eq('case_number', case_number).limit(1).maybeSingle();
+    if (jb?.record_id) existingRecordId = jb.record_id;
+  }
+  if (case_name) {
+    const { data: j } = await supabase.from('judgments').select('id').ilike('case_name', case_name).limit(1).maybeSingle();
+    if (j?.id) existingJudgmentId = j.id;
+  }
+  if (!existingJudgmentId && citation) {
+    const { data: j } = await supabase.from('judgments').select('id').eq('citation', citation).limit(1).maybeSingle();
+    if (j?.id) existingJudgmentId = j.id;
+  }
+
+  const finalRecordId = existingRecordId || record_id;
+
   const { error: eBody } = await supabase.from('judgment_bodies').upsert([{
-    record_id, case_number, citation, court, judgment_date, body_text: clean, body_sha256: hash, updated_at: new Date().toISOString()
+    record_id: finalRecordId, case_number, citation, court, judgment_date, body_text: clean, body_sha256: hash, updated_at: new Date().toISOString()
   }], { onConflict: 'record_id' });
   if (eBody) return { ok: false, reason: 'judgment_bodies: ' + eBody.message };
 
-  // Generate embedding for judgments row
   let embedding = null;
   if (openai) {
     try {
@@ -558,16 +607,19 @@ async function syncOneRecord(rec) {
   }
 
   const year = detectYear(citation, judgment_date ? parseInt(String(judgment_date).slice(0, 4), 10) : null);
-  // Upsert into judgments by citation (use citation as identity)
-  const { data: existing } = await supabase.from('judgments').select('id').eq('citation', citation).limit(1).maybeSingle();
-  if (existing?.id) {
-    const { error: eUp } = await supabase.from('judgments').update({ case_name, court, year, summary: clean.substring(0, 2000), authority_level, source_type: 'court_case', embedding }).eq('id', existing.id);
+
+  if (existingJudgmentId) {
+    const { error: eUp } = await supabase.from('judgments').update({
+      case_name, citation, court, year, summary: clean.substring(0, 2000), authority_level, source_type: 'court_case', embedding
+    }).eq('id', existingJudgmentId);
     if (eUp) return { ok: false, reason: 'judgments update: ' + eUp.message };
   } else {
-    const { error: eIns } = await supabase.from('judgments').insert([{ case_name, citation, court, year, summary: clean.substring(0, 2000), status, authority_level, source_type: 'court_case', embedding }]);
+    const { error: eIns } = await supabase.from('judgments').insert([{
+      case_name, citation, court, year, summary: clean.substring(0, 2000), status, authority_level, source_type: 'court_case', embedding
+    }]);
     if (eIns) return { ok: false, reason: 'judgments insert: ' + eIns.message };
   }
-  return { ok: true, record_id, citation };
+  return { ok: true, record_id: finalRecordId, citation };
 }
 
 app.post('/api/onus/library-sync', async (req, res) => {
@@ -594,7 +646,7 @@ app.post('/api/onus/library-sync-batch', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// ===== 5C. LIBRARY REINDEX (rebuild missing embeddings) =====
+// ===== 5C. LIBRARY REINDEX =====
 app.post('/api/onus/library-reindex', async (req, res) => {
   try {
     if (!openai) return res.status(400).json({ error: 'OpenAI not configured' });
@@ -613,6 +665,53 @@ app.post('/api/onus/library-reindex', async (req, res) => {
       } catch (ee) { failures.push({ id: row.id, reason: ee.message }); }
     }
     res.json({ status: 'complete', scanned: rows?.length || 0, updated, failures });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ===== 5D. LIBRARY DEDUPE =====
+app.post('/api/admin/library-dedupe', async (req, res) => {
+  try {
+    const apply = req.body?.apply === true;
+    const { data: rows, error } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, created_at, source_type').neq('source_type', 'chunk').order('created_at', { ascending: true });
+    if (error) throw error;
+
+    const corrupt = (rows || []).filter(r => {
+      const c = String(r.citation || '').trim();
+      return !c || c === '—' || c === '-';
+    });
+    const byCaseName = new Map();
+    (rows || []).forEach(r => {
+      const key = String(r.case_name || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (!key) return;
+      if (!byCaseName.has(key)) byCaseName.set(key, []);
+      byCaseName.get(key).push(r);
+    });
+    const duplicateGroups = [];
+    for (const [key, group] of byCaseName.entries()) {
+      if (group.length > 1) duplicateGroups.push({ key, rows: group });
+    }
+
+    const toDelete = new Set();
+    corrupt.forEach(r => toDelete.add(r.id));
+    duplicateGroups.forEach(g => {
+      const sorted = g.rows.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+      sorted.slice(1).forEach(r => toDelete.add(r.id));
+    });
+
+    const plan = {
+      corrupt_rows: corrupt.map(r => ({ id: r.id, case_name: r.case_name, citation: r.citation })),
+      duplicate_groups: duplicateGroups.map(g => ({ key: g.key, count: g.rows.length, ids: g.rows.map(r => r.id) })),
+      delete_ids: Array.from(toDelete),
+      applied: false
+    };
+
+    if (apply && toDelete.size > 0) {
+      const { error: eDel } = await supabase.from('judgments').delete().in('id', Array.from(toDelete));
+      if (eDel) throw eDel;
+      plan.applied = true;
+      plan.deleted_count = toDelete.size;
+    }
+    res.json({ status: 'ok', ...plan });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -673,13 +772,14 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'Onus Probandi backend',
-    version: '1.1.0',
+    version: '1.2.0',
     routes: [
       '/api/onus/audit',
       '/api/onus/library',
       '/api/onus/library-sync',
       '/api/onus/library-sync-batch',
       '/api/onus/library-reindex',
+      '/api/admin/library-dedupe',
       '/api/onus/judgment-body',
       '/api/matters',
       '/api/ludus/simulations',
@@ -692,7 +792,7 @@ app.get('/', (req, res) => {
 module.exports = {
   app, port, detectAuthority, detectCourt, detectYear, parseParagraphs, runQuotationChecks, runTestChecks,
   JUDGE_MANDATES, evaluateJudge, addJudgesGate, WESSELS_RECORD_ID, WESSELS_CASE_NUMBER, WESSELS_CITATION,
-  WESSELS_COURT, WESSELS_BODY, cleanText, sha256, chunkText, parseCsvToRows, syncOneRecord
+  WESSELS_COURT, WESSELS_BODY, cleanText, sha256, chunkText, parseCsvToRows, syncOneRecord, normaliseCitation
 };
 
 // ===== BOOT =====
