@@ -526,6 +526,96 @@ app.post('/api/onus/audit', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
 
+// ===== 5B. LIBRARY SYNC (PocketBase -> Supabase) =====
+async function syncOneRecord(rec) {
+  const record_id = rec.record_id || rec.id || null;
+  const case_number = rec.case_number || rec.caseNumber || null;
+  const citation = rec.citation || null;
+  const case_name = rec.case_name || rec.caseName || rec.title || null;
+  const court = rec.court || (citation ? detectCourt(citation) : 'Unclassified');
+  const judgment_date = rec.judgment_date || rec.date || null;
+  const body_text = rec.body_text || rec.bodyText || rec.text || null;
+  const authority_level = rec.authority_level || (citation ? detectAuthority('court_case', citation) : 'UNCLASSIFIED');
+  const status = rec.status || 'Good Law';
+
+  if (!record_id || !body_text || body_text.length < 50) {
+    return { ok: false, reason: 'missing record_id or body_text' };
+  }
+  const clean = cleanText(body_text);
+  const hash = sha256(clean);
+  const { error: eBody } = await supabase.from('judgment_bodies').upsert([{
+    record_id, case_number, citation, court, judgment_date, body_text: clean, body_sha256: hash, updated_at: new Date().toISOString()
+  }], { onConflict: 'record_id' });
+  if (eBody) return { ok: false, reason: 'judgment_bodies: ' + eBody.message };
+
+  // Generate embedding for judgments row
+  let embedding = null;
+  if (openai) {
+    try {
+      const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: clean.substring(0, 6000) });
+      embedding = emb.data[0].embedding;
+    } catch (ee) { return { ok: false, reason: 'embedding: ' + ee.message }; }
+  }
+
+  const year = detectYear(citation, judgment_date ? parseInt(String(judgment_date).slice(0, 4), 10) : null);
+  // Upsert into judgments by citation (use citation as identity)
+  const { data: existing } = await supabase.from('judgments').select('id').eq('citation', citation).limit(1).maybeSingle();
+  if (existing?.id) {
+    const { error: eUp } = await supabase.from('judgments').update({ case_name, court, year, summary: clean.substring(0, 2000), authority_level, source_type: 'court_case', embedding }).eq('id', existing.id);
+    if (eUp) return { ok: false, reason: 'judgments update: ' + eUp.message };
+  } else {
+    const { error: eIns } = await supabase.from('judgments').insert([{ case_name, citation, court, year, summary: clean.substring(0, 2000), status, authority_level, source_type: 'court_case', embedding }]);
+    if (eIns) return { ok: false, reason: 'judgments insert: ' + eIns.message };
+  }
+  return { ok: true, record_id, citation };
+}
+
+app.post('/api/onus/library-sync', async (req, res) => {
+  try {
+    const rec = req.body || {};
+    const result = await syncOneRecord(rec);
+    if (!result.ok) return res.status(400).json({ status: 'failed', reason: result.reason });
+    res.json({ status: 'synced', ...result });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/onus/library-sync-batch', async (req, res) => {
+  try {
+    const records = Array.isArray(req.body?.records) ? req.body.records : (Array.isArray(req.body) ? req.body : []);
+    if (!records.length) return res.status(400).json({ error: 'records[] required' });
+    let synced = 0, skipped = 0, failed = 0; const failures = [];
+    for (const rec of records) {
+      const r = await syncOneRecord(rec);
+      if (r.ok) synced++;
+      else if (r.reason && /missing record_id|missing citation|missing body/.test(r.reason)) skipped++;
+      else { failed++; failures.push({ citation: rec.citation || rec.case_name || 'unknown', reason: r.reason }); }
+    }
+    res.json({ status: 'complete', total: records.length, synced, skipped, failed, failures });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ===== 5C. LIBRARY REINDEX (rebuild missing embeddings) =====
+app.post('/api/onus/library-reindex', async (req, res) => {
+  try {
+    if (!openai) return res.status(400).json({ error: 'OpenAI not configured' });
+    const limit = parseInt(req.body?.limit || '200', 10);
+    const { data: rows, error } = await supabase.from('judgments').select('id, citation, case_name, summary').is('embedding', null).neq('source_type', 'chunk').limit(limit);
+    if (error) throw error;
+    let updated = 0; const failures = [];
+    for (const row of rows || []) {
+      const text = (row.summary || '').trim();
+      if (!text) { failures.push({ id: row.id, reason: 'empty summary' }); continue; }
+      try {
+        const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: text.substring(0, 6000) });
+        const { error: eUp } = await supabase.from('judgments').update({ embedding: emb.data[0].embedding }).eq('id', row.id);
+        if (eUp) failures.push({ id: row.id, reason: eUp.message });
+        else updated++;
+      } catch (ee) { failures.push({ id: row.id, reason: ee.message }); }
+    }
+    res.json({ status: 'complete', scanned: rows?.length || 0, updated, failures });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ===== 6. COJUDGE =====
 app.post('/api/onus/cojudge-full-bench', async (req, res) => {
   try {
@@ -583,33 +673,26 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'Onus Probandi backend',
-    version: '1.0.0',
-    routes: ['/api/onus/audit', '/api/onus/library', '/api/matters', '/api/ludus/simulations', '/api/onus/cojudge-reviews']
+    version: '1.1.0',
+    routes: [
+      '/api/onus/audit',
+      '/api/onus/library',
+      '/api/onus/library-sync',
+      '/api/onus/library-sync-batch',
+      '/api/onus/library-reindex',
+      '/api/onus/judgment-body',
+      '/api/matters',
+      '/api/ludus/simulations',
+      '/api/onus/cojudge-reviews'
+    ]
   });
 });
 
 // ===== EXPORTS =====
 module.exports = {
-  app,
-  port,
-  detectAuthority,
-  detectCourt,
-  detectYear,
-  parseParagraphs,
-  runQuotationChecks,
-  runTestChecks,
-  JUDGE_MANDATES,
-  evaluateJudge,
-  addJudgesGate,
-  WESSELS_RECORD_ID,
-  WESSELS_CASE_NUMBER,
-  WESSELS_CITATION,
-  WESSELS_COURT,
-  WESSELS_BODY,
-  cleanText,
-  sha256,
-  chunkText,
-  parseCsvToRows
+  app, port, detectAuthority, detectCourt, detectYear, parseParagraphs, runQuotationChecks, runTestChecks,
+  JUDGE_MANDATES, evaluateJudge, addJudgesGate, WESSELS_RECORD_ID, WESSELS_CASE_NUMBER, WESSELS_CITATION,
+  WESSELS_COURT, WESSELS_BODY, cleanText, sha256, chunkText, parseCsvToRows, syncOneRecord
 };
 
 // ===== BOOT =====
