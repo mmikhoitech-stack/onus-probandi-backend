@@ -372,6 +372,74 @@ app.post('/api/admin/bulk-cases', requireAdmin, upload.array('documents', 20), a
 // ===== 5. ONUS ROUTES =====
 const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
 
+// ----- 5A. THE THREE BUTTONS -----
+app.post('/api/onus/harvey-protocol', requireAuth, async (req, res) => {
+  try {
+    const { selected_text, matter_id } = req.body;
+    if (!selected_text) return res.status(400).json({ error: 'selected_text required' });
+    const sys = `You are the Harvey Protocol — a ruthless South African legal review engine. Analyse the selected text for: (1) every citation, (2) every legal test applied or misapplied, (3) every authority relied on, (4) every procedural flaw, (5) every constitutional issue. Output strict JSON: {"citations": [...], "tests_applied": [...], "tests_missed": [...], "authorities": [...], "procedural_flaws": [...], "constitutional_issues": [...], "summary": "..."}`;
+    const raw = await callDeepSeek(sys, `SELECTED TEXT:\n${selected_text.substring(0, 40000)}`);
+    let analysis; try { analysis = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { analysis = { raw, parse_error: true }; }
+    const citations = [...new Set((selected_text.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+    const verifications = [];
+    for (const cite of citations) {
+      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      verifications.push({ citation: cite, ...(await r.json()) });
+    }
+    if (matter_id) await supabase.from('matter_audit_log').insert([{ user_id: req.user.id, matter_id, action: 'harvey_protocol', details: { selected_text: selected_text.substring(0, 2000), analysis, verifications } }]);
+    res.json({ status: 'success', protocol: 'harvey', analysis, verifications });
+  } catch (e) { res.status(500).json({ error: 'harvey protocol failed', details: e.message }); }
+});
+
+app.post('/api/onus/cojudge-full-bench', requireAuth, uploadFields, async (req, res) => {
+  try {
+    const notes = req.body.notes || 'Full bundle analysis.';
+    const matter_id = req.body.matter_id || null;
+    let referenceText = '', draftText = '';
+    if (req.files?.referenceFiles) for (const f of req.files.referenceFiles) referenceText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
+    if (req.files?.draftFiles) for (const f of req.files.draftFiles) draftText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
+    if (matter_id) {
+      const { data: docs } = await supabase.from('matter_documents').select('file_name, extracted_text').eq('matter_id', matter_id);
+      for (const d of docs || []) referenceText += `\n--- ${d.file_name} ---\n${(d.extracted_text || '').substring(0, 10000)}`;
+    }
+    const sys = `You are CoJudge — a Full Bench of the South African High Court. Review the FULL BUNDLE and the NEW DRAFT. Identify: (1) procedural flaws, (2) missing annexures, (3) legal errors, (4) misapplied tests, (5) unaddressed adverse authority, (6) constitutional issues. Output strict JSON: {"overall_verdict": "PASS"|"FAIL", "source_findings": [...], "paragraph_flags": [...], "opposing_counsel": [...], "suggested_amendments": [...]}`;
+    const raw = await callDeepSeek(sys, `NOTES: ${notes}\n=== OLD BUNDLE ===\n${referenceText.substring(0, 40000)}\n=== NEW DRAFT ===\n${draftText.substring(0, 40000)}`);
+    let analysis; try { analysis = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { analysis = { raw, parse_error: true }; }
+    const allText = JSON.stringify(analysis) + referenceText + draftText;
+    const citations = [...new Set((allText.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+    const verifications = [];
+    for (const cite of citations) {
+      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      verifications.push({ citation: cite, ...(await r.json()) });
+    }
+    const { data: review } = await supabase.from('cojudge_full_bench_reviews').insert([{ user_id: req.user.id, matter_id, profession: req.user.email, overall_verdict: analysis.overall_verdict || 'UNKNOWN', source_findings: analysis.source_findings || null, paragraph_flags: analysis.paragraph_flags || null, opposing_counsel: analysis.opposing_counsel || null, suggested_amendments: analysis.suggested_amendments || null, draft_text: draftText.substring(0, 50000) }]).select().single();
+    res.json({ status: 'success', protocol: 'cojudge_full_bench', review_id: review.id, analysis, verifications });
+  } catch (e) { res.status(500).json({ error: 'cojudge full bench failed', details: e.message }); }
+});
+
+app.post('/api/onus/verify-citations', requireAuth, async (req, res) => {
+  try {
+    const { text, matter_id } = req.body;
+    if (!text) return res.status(400).json({ error: 'text required' });
+    const citationPattern = /\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g;
+    const found = [...new Set(text.match(citationPattern) || [])];
+    const results = [];
+    let allConfirm = true;
+    for (const cite of found) {
+      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      const j = await r.json();
+      const confirmCount = (j.judges || []).filter(x => x.verdict === 'CONFIRM').length;
+      const overturnCount = (j.judges || []).filter(x => x.verdict === 'OVERTURN').length;
+      if (overturnCount > 0) allConfirm = false;
+      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, confirm: confirmCount, overturn: overturnCount, record_id: j.internal_library?.record_id || null });
+    }
+    const lpc_audit = { citations_found: found.length, all_confirmed: allConfirm, certificate: allConfirm && found.length > 0 ? 'ISSUED' : 'WITHHELD', verity_certificate: allConfirm && found.length > 0 ? { certificate_id: `VERITY-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' } : { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' } };
+    if (matter_id) await supabase.from('matter_audit_log').insert([{ user_id: req.user.id, matter_id, action: 'verify_citations', details: { citations_found: found.length, lpc_audit, results } }]);
+    res.json({ status: 'success', protocol: 'verify_citations_lpc_audit', lpc_audit, results });
+  } catch (e) { res.status(500).json({ error: 'verify citations failed', details: e.message }); }
+});
+
+// ----- 5B. Other Onus routes -----
 app.post('/api/onus/multi-cojudge', requireAuth, uploadFields, async (req, res) => {
   try {
     const notes = req.body.notes || 'No specific notes provided.'; let referenceText = '', draftText = '';
@@ -996,10 +1064,12 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'onus-probandi-backend',
-    version: '1.5.0',
+    version: '1.6.1',
     products: ['onus_probandi', 'ludus', 'creditrehab'],
+    new_routes: ['/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations'],
     routes: [
-      '/api/onus/audit', '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
+      '/api/onus/audit', '/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations',
+      '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
       '/api/onus/judgment-body', '/api/onus/multi-cojudge', '/api/onus/multi-draft', '/api/onus/redraft', '/api/onus/draft', '/api/onus/research',
       '/api/onus/upload-brain', '/api/onus/templates', '/api/onus/voice-draft', '/api/onus/voice-transcribe', '/api/onus/verify-draft',
       '/api/judges/draft-judgment',
@@ -1021,7 +1091,21 @@ app.get('/', (req, res) => {
   });
 });
 
+async function seedAgents() {
+  if (!supabase) return;
+  try {
+    const agents = [
+      { slug: 'drafting-agent', name: 'Drafting Agent', purpose: 'Draft SA legal documents from instructions', tools: ['draft', 'audit', 'verify_draft'], prompt_template: 'Draft the requested document and verify every citation.', model: 'deepseek-chat', max_steps: 5 },
+      { slug: 'research-agent', name: 'Research Agent', purpose: 'Research SA law and verify citations', tools: ['research', 'search', 'audit'], prompt_template: 'Research the issue and verify every citation.', model: 'deepseek-chat', max_steps: 5 },
+      { slug: 'review-agent', name: 'Review Agent', purpose: 'Review a draft against the bundle', tools: ['search', 'audit', 'verify_draft'], prompt_template: 'Review the draft and flag issues.', model: 'deepseek-chat', max_steps: 5 },
+      { slug: 'verification-agent', name: 'Verification Agent', purpose: 'Verify every citation in a document', tools: ['audit', 'verify_draft'], prompt_template: 'Verify every citation found.', model: 'deepseek-chat', max_steps: 3 }
+    ];
+    for (const a of agents) { await supabase.from('agents').upsert([a], { onConflict: 'slug' }); }
+    console.log('Seeded agents.');
+  } catch (e) { console.error('Agent seed warning:', e.message); }
+}
+
 app.listen(port, async () => {
-  console.log(`Server v1.5.0 running on port ${port}`);
-  try { await ensureTables(); await seedWessels(); } catch (e) { console.error('Boot warning:', e.message); }
+  console.log(`Server v1.6.1 running on port ${port}`);
+  try { await ensureTables(); await seedWessels(); await seedAgents(); } catch (e) { console.error('Boot warning:', e.message); }
 });
