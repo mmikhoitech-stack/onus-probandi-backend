@@ -195,7 +195,7 @@ async function seedWesselsAnchors() {
   } catch (e) {}
 }
 
-// ===== AUTH (v3.1.1 — accepts Supabase Bearer OR x-admin-secret) =====
+// ===== AUTH =====
 const requireAuth = async (req, res, next) => {
   try {
     const secret = req.headers['x-admin-secret'];
@@ -602,7 +602,7 @@ const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { 
 
 app.get('/', (req, res) => {
   res.json({
-    status: 'ok', service: 'onus-probandi-backend', version: '3.1.1', products: ['onus_probandi', 'ludus', 'creditrehab'],
+    status: 'ok', service: 'onus-probandi-backend', version: '3.1.2', products: ['onus_probandi', 'ludus', 'creditrehab'],
     routes: [
       '/api/onus/audit', '/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations',
       '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
@@ -740,6 +740,15 @@ app.post('/api/onus/audit', async (req, res) => {
     try { auditResult = await addJudgesGate(auditResult, citationText); } catch (je) {
       auditResult.judges = JUDGE_MANDATES.map(j => ({ judge_id: j.id, mandate: j.mandate, verdict: 'OVERTURN', reason: `Judge gate error: ${je.message}`, anchor: '' }));
       auditResult.pre_print_status = 'LOCKED'; auditResult.certificate = 'WITHHELD';
+    }
+
+    // ===== STATUS NORMALIZATION (post-judge gate) =====
+    if (auditResult.certificate !== 'ISSUED' || Number(auditResult.internal_library?.matches || 0) === 0) {
+      auditResult.status = 'UNVERIFIABLE';
+    }
+    if (auditResult.status === 'FLAGGED') auditResult.status = 'UNVERIFIABLE';
+    if (auditResult.overruled === true) {
+      auditResult.status_label = 'OVERRULED';
     }
 
     if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') {
@@ -1353,9 +1362,7 @@ app.post('/api/inbox/messages', requireAuth, async (req, res) => {
       } catch (e) {}
     }
     res.json({ status: 'success', message: data, emailed });
-  } catch (e) {
-    res.status(500).json({ error: 'inbox send failed', details: e.message });
-  }
+  } catch (e) { res.status(500).json({ error: 'inbox send failed', details: e.message }); }
 });
 
 app.get('/api/inbox/messages', requireAuth, async (req, res) => {
@@ -1634,7 +1641,7 @@ app.post('/api/billing/webhook', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'billing webhook failed', details: e.message }); }
 });
 
-// ===== AUDIT TRAIL & OTHER DIRECTORIES =====
+// ===== AUDIT TRAIL & ADMIN =====
 app.get('/api/audit-trail', requireAuth, async (req, res) => {
   try {
     const { matter_id } = req.query;
