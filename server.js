@@ -195,9 +195,16 @@ async function seedWesselsAnchors() {
   } catch (e) {}
 }
 
-// ===== AUTH =====
+// ===== AUTH (v3.1.1 — accepts Supabase Bearer OR x-admin-secret) =====
 const requireAuth = async (req, res, next) => {
   try {
+    // 1) Admin secret fallback (admin/owner + Word add-in + server-side calls)
+    const secret = req.headers['x-admin-secret'];
+    if (ADMIN_SECRET && secret === ADMIN_SECRET) {
+      req.user = { id: null, email: 'admin@onusprobandi.guru' };
+      return next();
+    }
+    // 2) Supabase Bearer token
     const auth = req.headers.authorization || '';
     const token = auth.replace('Bearer ', '').trim();
     if (!token) return res.status(401).json({ error: 'Unauthorized' });
@@ -455,7 +462,6 @@ async function seedProfessions() {
     }
   }
 
-  // Bulk upsert professions in chunks of 100
   let savedProf = 0;
   for (let i = 0; i < profRows.length; i += 100) {
     const chunk = profRows.slice(i, i + 100);
@@ -464,7 +470,6 @@ async function seedProfessions() {
     savedProf += chunk.length;
   }
 
-  // Clear existing tools & bulk insert in chunks of 300
   try { await supabase.from('profession_tools').delete().neq('profession_slug', '___none___'); } catch (e) {}
   let savedTools = 0;
   for (let i = 0; i < toolRows.length; i += 300) {
@@ -597,10 +602,9 @@ async function addJudgesGate(auditResult, citationText) {
 // ===== ROUTES =====
 const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
 
-// 1. Health
 app.get('/', (req, res) => {
   res.json({
-    status: 'ok', service: 'onus-probandi-backend', version: '3.1.0', products: ['onus_probandi', 'ludus', 'creditrehab'],
+    status: 'ok', service: 'onus-probandi-backend', version: '3.1.1', products: ['onus_probandi', 'ludus', 'creditrehab'],
     routes: [
       '/api/onus/audit', '/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations',
       '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
@@ -627,7 +631,6 @@ app.get('/', (req, res) => {
   });
 });
 
-// 2. Audit
 app.post('/api/onus/audit', async (req, res) => {
   try {
     const citationText = req.body.citation || req.body.citationText || req.body.query;
@@ -680,7 +683,6 @@ app.post('/api/onus/audit', async (req, res) => {
       auditResult.internal_library.matches = 0;
     }
 
-    // Deviation / overruling check
     try {
       if (supabase) {
         const cText = auditResult.parsed_data?.citation || norm;
@@ -705,7 +707,6 @@ app.post('/api/onus/audit', async (req, res) => {
       }
     } catch (e) {}
 
-    // Body & anchors
     try {
       const recordId = auditResult.internal_library?.record_id || req.body.record_id;
       if (recordId && supabase) {
@@ -721,23 +722,8 @@ app.post('/api/onus/audit', async (req, res) => {
             if (arow?.test_anchors?.length) tA = arow.test_anchors;
             if (arow) src = 'judgment_anchors';
           } catch (e) {}
-          const runQC = (paras) => {
-            const map = new Map(paras.map(p => [p.paragraph, p.text]));
-            return qA.map(q => {
-              const ptext = map.get(q.paragraph) || '';
-              const matched = ptext.toLowerCase().includes(String(q.quote || '').toLowerCase());
-              return { paragraph: q.paragraph, quote: matched ? q.quote : '', status: matched ? 'matched' : 'not_found', source_anchor: { paragraph: q.paragraph, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' } };
-            });
-          };
-          const runTC = (paras) => {
-            const map = new Map(paras.map(p => [p.paragraph, p.text]));
-            return tA.map(t => {
-              const list = Array.isArray(t.anchor) ? t.anchor : (Array.isArray(t.anchor_paragraph) ? t.anchor_paragraph : []);
-              const evidence = list.map(n => ({ paragraph: n, text: map.get(n) || '' }));
-              const hasText = evidence.some(e => e.text && e.text.length > 0);
-              return { test_id: t.test_id, name: t.name, anchor_paragraph: list, evidence, status: hasText ? 'assessed' : 'not_assessed', version: 'wessels-2024-04-22-v3', source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: list, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }, assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.' };
-            });
-          };
+          const runQC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return qA.map(q => { const ptext = map.get(q.paragraph) || ''; const matched = ptext.toLowerCase().includes(String(q.quote || '').toLowerCase()); return { paragraph: q.paragraph, quote: matched ? q.quote : '', status: matched ? 'matched' : 'not_found', source_anchor: { paragraph: q.paragraph, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' } }; }); };
+          const runTC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return tA.map(t => { const list = Array.isArray(t.anchor) ? t.anchor : (Array.isArray(t.anchor_paragraph) ? t.anchor_paragraph : []); const evidence = list.map(n => ({ paragraph: n, text: map.get(n) || '' })); const hasText = evidence.some(e => e.text && e.text.length > 0); return { test_id: t.test_id, name: t.name, anchor_paragraph: list, evidence, status: hasText ? 'assessed' : 'not_assessed', version: 'wessels-2024-04-22-v3', source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: list, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }, assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.' }; }); };
           auditResult.checks = {
             paragraph_checks: paragraphs.map(p => ({ paragraph: p.paragraph, text: p.text, status: 'found' })),
             quotation_checks: runQC(paragraphs),
@@ -767,7 +753,6 @@ app.post('/api/onus/audit', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
 
-// 3. Three buttons + Word + Speak-to-Draft
 app.post('/api/onus/harvey-protocol', requireAuth, async (req, res) => {
   try {
     const { selected_text, matter_id } = req.body;
@@ -909,7 +894,6 @@ app.post('/api/onus/word-action', requireAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'word-action failed', details: e.message }); }
 });
 
-// 4. Remaining Onus routes
 app.post('/api/onus/voice-audit', requireAuth, upload.single('audio'), async (req, res) => {
   try {
     let text = req.body?.transcript || '';
@@ -1124,7 +1108,6 @@ async function syncOneRecord(rec) {
   return { ok: true, record_id: finalRecordId, citation };
 }
 
-// Templates + Voice + PDFs + Bundle + Appeal
 const SA_TEMPLATES = ['Default Summons (Money)', 'Simple Summons', 'Combined Summons', 'Particulars of Claim', 'Notice of Intention to Defend', 'Founding Affidavit', 'Notice of Motion', 'Plea', 'Exception', 'Counterclaim', 'Third Party Notice', 'Notice of Bar', 'Request for Further Particulars', 'Heads of Argument', 'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal', 'Application for Leave to Appeal', 'Warrant of Execution', 'Notice of Attachment', 'Notice of Set Down (Motion)', 'Notice of Set Down (Trial)', 'Subpoena', 'Affidavit', 'Notice of Withdrawal', 'Notice of Amendment'];
 app.get('/api/onus/templates', (req, res) => res.json({ status: 'success', templates: SA_TEMPLATES }));
 
@@ -1246,7 +1229,6 @@ app.post('/api/appeal/concourt-certificate', requireAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'concourt certificate failed', details: e.message }); }
 });
 
-// 5. Bulk cases + Matters + Review + Deviation + Inbox + Advocate + Court + Appeal + Memory + RSI + Agents + Users + Professions + Ludus + CreditRehab + Flow + Integrations + Admin
 app.post('/api/admin/bulk-cases', requireAdmin, upload.array('documents', 20), async (req, res) => {
   try {
     if (!req.files || !req.files.length) return res.status(400).json({ error: 'No files' });
@@ -1361,236 +1343,4 @@ app.post('/api/inbox/messages', requireAuth, async (req, res) => {
     const { data, error } = await supabase.from('inbox_messages').insert([{ from_email: req.user.email, to_email, subject, body }]).select().single();
     if (error) throw error;
     let emailed = false;
-    if (resend) { try { await resend.emails.send({ from: 'Onus Probandi <support@onusprobandi.guru>', to: to_email, subject: subject || 'Onus Probandi message', text: `${body}\n\n— ${req.user.email}` }); emailed = true; } catch (e) {} }
-    res.json({ status: 'success', message: data, emailed });
-  } catch (e) { res.status(500).json({ error: 'send failed', details: e.message }); }
-});
-app.get('/api/inbox/messages', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('inbox_messages').select('*').or(`from_email.eq.${req.user.email},to_email.eq.${req.user.email}`).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', messages: data || [] }); } catch (e) { res.status(500).json({ error: 'inbox failed', details: e.message }); }
-});
-
-app.post('/api/advocate/briefs', requireAuth, async (req, res) => {
-  try { const { matter_id, brief_text, bundle_ref } = req.body; const { data, error } = await supabase.from('advocate_briefs').insert([{ matter_id, user_id: req.user.id, brief_text, bundle_ref }]).select().single(); if (error) throw error; if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user.id, stage: 'advocate', event_type: 'advocate_brief_created', source: 'app', details: { bundle_ref } }); res.json({ status: 'success', brief: data }); } catch (e) { res.status(500).json({ error: 'brief failed', details: e.message }); }
-});
-app.get('/api/advocate/briefs', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('advocate_briefs').select('*').order('created_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', briefs: data || [] }); } catch (e) { res.status(500).json({ error: 'briefs failed', details: e.message }); }
-});
-app.post('/api/advocate/opposition-risk', requireAuth, async (req, res) => {
-  try { const { draft_text } = req.body; const risk = await callDeepSeek(`You are a South African advocate. Analyze this draft and list the likely opposing arguments, the authorities for each, and the risks.`, draft_text || ''); res.json({ status: 'success', opposition_risk: risk }); } catch (e) { res.status(500).json({ error: 'opposition risk failed', details: e.message }); }
-});
-
-app.post('/api/court/events', requireAuth, async (req, res) => {
-  try { const { matter_id, event_type, event_date, details } = req.body; const { data, error } = await supabase.from('court_events').insert([{ matter_id, event_type, event_date, details }]).select().single(); if (error) throw error; if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user.id, stage: 'court', event_type: 'court_event_recorded', source: 'app', details: { event_type, event_date } }); res.json({ status: 'success', event: data }); } catch (e) { res.status(500).json({ error: 'event failed', details: e.message }); }
-});
-app.get('/api/court/events/:matter_id', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('court_events').select('*').eq('matter_id', req.params.matter_id).order('event_date', { ascending: true }); if (error) throw error; res.json({ status: 'success', events: data || [] }); } catch (e) { res.status(500).json({ error: 'events failed', details: e.message }); }
-});
-app.post('/api/court/judges-errors', requireAuth, async (req, res) => {
-  try { const { judgment_text, lower_court, higher_court } = req.body; const errors = await callDeepSeek(`You are a South African legal analyst. Identify errors in the lower court judgment: procedural flaws, misapplied tests, authority misreads, constitutional issues. List the grounds of appeal with the overruling authority for each.`, judgment_text || ''); res.json({ status: 'success', judges_errors: errors, lower_court, higher_court }); } catch (e) { res.status(500).json({ error: 'judges errors failed', details: e.message }); }
-});
-
-app.post('/api/appeal/tracks', requireAuth, async (req, res) => {
-  try { const { matter_id, lower_court, higher_court, grounds } = req.body; const { data, error } = await supabase.from('appeal_tracks').insert([{ matter_id, lower_court, higher_court, grounds }]).select().single(); if (error) throw error; if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user.id, stage: 'appeal', event_type: 'appeal_track_created', source: 'app', details: { lower_court, higher_court } }); res.json({ status: 'success', track: data }); } catch (e) { res.status(500).json({ error: 'appeal track failed', details: e.message }); }
-});
-app.post('/api/appeal/leave-to-appeal', requireAuth, async (req, res) => {
-  try { const { lower_court, higher_court, grounds, matter_id, court, division, case_number, parties } = req.body; const out = await generateStrictSADraft({ transcript: 'Draft application for leave to appeal', template: 'Application for Leave to Appeal', court, division, case_number, parties, relief: `Leave to appeal to ${higher_court}`, facts: JSON.stringify(grounds || []), matter_id, user_id: req.user.id }); res.json({ status: 'success', leave_to_appeal: out.draft, ...out }); } catch (e) { res.status(500).json({ error: 'leave to appeal failed', details: e.message }); }
-});
-
-app.post('/api/memory', requireAuth, async (req, res) => {
-  try {
-    const { matter_id, memory_type, content } = req.body;
-    let embedding = null;
-    if (openai && content) { try { const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: content.substring(0, 6000) }); embedding = emb.data[0].embedding; } catch (e) {} }
-    const { data, error } = await supabase.from('memory_vault').insert([{ user_id: req.user.id, matter_id, memory_type, content, embedding }]).select().single();
-    if (error) throw error;
-    res.json({ status: 'success', memory: data });
-  } catch (e) { res.status(500).json({ error: 'memory save failed', details: e.message }); }
-});
-app.get('/api/memory', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('memory_vault').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', memories: data || [] }); } catch (e) { res.status(500).json({ error: 'memory list failed', details: e.message }); }
-});
-
-app.post('/api/rsi/proposals', requireAuth, async (req, res) => {
-  try { const { matter_id, proposal_type, content } = req.body; const { data, error } = await supabase.from('rsi_proposals').insert([{ user_id: req.user.id, matter_id, proposal_type, content }]).select().single(); if (error) throw error; res.json({ status: 'success', proposal: data }); } catch (e) { res.status(500).json({ error: 'rsi failed', details: e.message }); }
-});
-app.get('/api/rsi/proposals', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('rsi_proposals').select('*').order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', proposals: data || [] }); } catch (e) { res.status(500).json({ error: 'rsi list failed', details: e.message }); }
-});
-app.post('/api/rsi/proposals/:id/approve', requireAdmin, async (req, res) => {
-  try { const { id } = req.params; const { data: p } = await supabase.from('rsi_proposals').update({ status: 'approved', approved_by: req.user?.id || null }).eq('id', id).select().single(); if (supabase) await supabase.from('rsi_overlays').insert([{ proposal_id: id, content: p?.content || req.body.content || null }]); res.json({ status: 'success', proposal: p }); } catch (e) { res.status(500).json({ error: 'rsi approve failed', details: e.message }); }
-});
-
-app.get('/api/agents', async (req, res) => {
-  try { const { data, error } = await supabase.from('agents').select('*').eq('is_active', true); if (error) throw error; res.json({ status: 'success', agents: data || [] }); } catch (e) { res.status(500).json({ error: 'agents failed', details: e.message }); }
-});
-app.post('/api/agents', requireAdmin, async (req, res) => {
-  try { const { data, error } = await supabase.from('agents').insert([req.body]).select().single(); if (error) throw error; res.json({ status: 'success', agent: data }); } catch (e) { res.status(500).json({ error: 'agent create failed', details: e.message }); }
-});
-app.post('/api/agents/run', requireAuth, async (req, res) => {
-  try {
-    const { agent_slug, matter_id, goal } = req.body;
-    const { data: agent } = await supabase.from('agents').select('*').eq('slug', agent_slug).maybeSingle();
-    if (!agent) return res.status(404).json({ error: 'Agent not found' });
-    const planRaw = await callDeepSeek(`You are a legal agent planner. Decompose this goal into steps. Each step names a tool: audit, draft, research, search, verify_draft, deviation_search. Output JSON: {"steps":[{"tool":"...","input":"..."}]}`, `GOAL: ${goal}\nAGENT: ${agent.name}\nTOOLS: ${(agent.tools || []).join(', ')}`);
-    const plan = parseJsonLoose(planRaw);
-    const steps = [];
-    for (const step of (plan.steps || []).slice(0, agent.max_steps)) {
-      let output = null;
-      if (step.tool === 'audit') { const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: step.input }) }); output = await r.json(); }
-      else if (step.tool === 'draft') output = { draft: await callDeepSeek(`You are a South African legal drafter.`, step.input) };
-      else if (step.tool === 'research') output = { research: await callDeepSeek(`You are a senior legal researcher.`, step.input) };
-      else if (step.tool === 'search') { const r = await fetch(`${RENDER_URL}/api/onus/search?q=${encodeURIComponent(step.input)}`); output = await r.json(); }
-      steps.push({ tool: step.tool, input: step.input, output });
-    }
-    const allText = JSON.stringify(steps);
-    const citations = [...new Set(allText.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
-    const verifications = [];
-    for (const cite of citations) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-      verifications.push({ citation: cite, ...(await r.json()) });
-    }
-    let runId = null;
-    try { const { data: run } = await supabase.from('agent_runs').insert([{ agent_slug, user_id: req.user.id, matter_id, goal, plan, steps, result: { steps, verifications }, status: 'completed', completed_at: new Date().toISOString() }]).select().single(); if (run) runId = run.id; } catch (e) {}
-    res.json({ status: 'success', run_id: runId, plan, steps, verifications });
-  } catch (e) { res.status(500).json({ error: 'agent run failed', details: e.message }); }
-});
-app.get('/api/agents/runs/:matter_id', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('agent_runs').select('*').eq('matter_id', req.params.matter_id).order('created_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', runs: data || [] }); } catch (e) { res.status(500).json({ error: 'agent runs failed', details: e.message }); }
-});
-
-app.post('/api/users/signup', async (req, res) => {
-  try {
-    const { email, password, name, profession } = req.body;
-    if (!email || !password) return res.status(400).json({ error: 'email and password required' });
-    const { data: authData, error: authError } = await supabase.auth.signUp({ email, password });
-    if (authError) throw authError;
-    const { data: userData, error: userError } = await supabase.from('users').insert([{ email, name, profession: profession || 'lawyer', plan: 'trial', trial_expires_at: new Date(Date.now() + 14 * 86400000).toISOString() }]).select().single();
-    if (userError) throw userError;
-    res.json({ status: 'success', user: userData, session: authData.session });
-  } catch (e) { res.status(500).json({ error: 'signup failed', details: e.message }); }
-});
-app.get('/api/users/me', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('users').select('*').eq('email', req.user.email).maybeSingle(); if (error) throw error; res.json({ status: 'success', user: data, auth_email: req.user.email }); } catch (e) { res.status(500).json({ error: 'me failed', details: e.message }); }
-});
-app.post('/api/users/audits', requireAuth, async (req, res) => {
-  try { const { citation, record_id, status, result_json } = req.body; const { data, error } = await supabase.from('user_audits').insert([{ user_id: req.user.id, citation, record_id, status, result_json }]).select().single(); if (error) throw error; res.json({ status: 'success', audit: data }); } catch (e) { res.status(500).json({ error: 'audit save failed', details: e.message }); }
-});
-app.get('/api/users/audits', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('user_audits').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', audits: data || [] }); } catch (e) { res.status(500).json({ error: 'audits failed', details: e.message }); }
-});
-app.post('/api/users/upgrade', requireAuth, async (req, res) => {
-  try { const { plan } = req.body; const { data, error } = await supabase.from('users').update({ plan }).eq('email', req.user.email).select().single(); if (error) throw error; res.json({ status: 'success', user: data, note: 'Payment portal coming soon. Contact support@onusprobandi.guru to complete upgrade.' }); } catch (e) { res.status(500).json({ error: 'upgrade failed', details: e.message }); }
-});
-app.get('/api/fluency/level', requireAuth, async (req, res) => {
-  try {
-    const { count } = await supabase.from('user_audits').select('*', { count: 'exact', head: true }).eq('user_id', req.user.id);
-    const level = count > 20 ? 5 : count > 10 ? 4 : count > 5 ? 3 : count > 1 ? 2 : 1;
-    res.json({ status: 'success', level, audits: count, framework: ['Curious', 'Aware', 'Integrated', 'Strategic', 'Verified'] });
-  } catch (e) { res.status(500).json({ error: 'fluency failed', details: e.message }); }
-});
-
-app.get('/api/professions', async (req, res) => {
-  try { const { data, error } = await supabase.from('professions').select('*').order('name'); if (error) throw error; res.json({ status: 'success', professions: data || [] }); } catch (e) { res.status(500).json({ error: 'professions failed', details: e.message }); }
-});
-app.get('/api/professions/:slug', async (req, res) => {
-  try {
-    const { data: profession, error } = await supabase.from('professions').select('*').eq('slug', req.params.slug).maybeSingle();
-    if (error) throw error;
-    if (!profession) return res.status(404).json({ error: 'Profession not found' });
-    const { data: tools } = await supabase.from('profession_tools').select('*').eq('profession_slug', req.params.slug).eq('is_active', true);
-    res.json({ status: 'success', profession, tools: tools || [] });
-  } catch (e) { res.status(500).json({ error: 'profession failed', details: e.message }); }
-});
-app.post('/api/users/profession', requireAuth, async (req, res) => {
-  try { const { profession_slug } = req.body; const { data, error } = await supabase.from('users').update({ profession_slug }).eq('email', req.user.email).select().single(); if (error) throw error; res.json({ status: 'success', user: data }); } catch (e) { res.status(500).json({ error: 'profession set failed', details: e.message }); }
-});
-
-app.post('/api/ludus/simulations', requireAuth, async (req, res) => {
-  try { const { title, profession, scenario_text, expected_authorities, expected_errors_to_avoid } = req.body; const { data, error } = await supabase.from('ludus_simulations').insert([{ title, profession: profession || 'legal', scenario_text, expected_authorities, expected_errors_to_avoid }]).select().single(); if (error) throw error; res.json({ status: 'success', simulation: data }); } catch (e) { res.status(500).json({ error: 'ludus save failed', details: e.message }); }
-});
-app.get('/api/ludus/simulations', async (req, res) => {
-  try { const { data, error } = await supabase.from('ludus_simulations').select('*').order('created_at', { ascending: false }).limit(50); if (error) throw error; res.json({ status: 'success', simulations: data || [] }); } catch (e) { res.status(500).json({ error: 'ludus list failed', details: e.message }); }
-});
-app.post('/api/ludus/run', requireAuth, async (req, res) => {
-  try { const { scenario_text, user_answer } = req.body; const result = await callDeepSeek(`You are a South African legal simulator. Evaluate the user's answer against the correct authorities and errors to avoid. Score 1-10 and explain.`, `SCENARIO: ${scenario_text}\nUSER ANSWER: ${user_answer}`); res.json({ status: 'success', result }); } catch (e) { res.status(500).json({ error: 'ludus run failed', details: e.message }); }
-});
-
-app.post('/api/creditrehab/disputes', requireAuth, async (req, res) => {
-  try { const { account_name, dispute_type, letter_body } = req.body; const { data, error } = await supabase.from('creditrehab_disputes').insert([{ user_id: req.user.id, account_name, dispute_type, letter_body }]).select().single(); if (error) throw error; res.json({ status: 'success', dispute: data }); } catch (e) { res.status(500).json({ error: 'creditrehab save failed', details: e.message }); }
-});
-app.get('/api/creditrehab/disputes', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('creditrehab_disputes').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', disputes: data || [] }); } catch (e) { res.status(500).json({ error: 'creditrehab list failed', details: e.message }); }
-});
-app.post('/api/creditrehab/generate-letter', requireAuth, async (req, res) => {
-  try { const { account_name, dispute_type, facts } = req.body; const letter = await callDeepSeek(`You are a South African consumer law drafter. Draft a formal dispute letter to a credit bureau / creditor under the National Credit Act and POPIA. Include the account, the dispute type, the legal basis, and the relief.`, `ACCOUNT: ${account_name}\nDISPUTE TYPE: ${dispute_type}\nFACTS: ${facts || ''}`); res.json({ status: 'success', letter }); } catch (e) { res.status(500).json({ error: 'creditrehab letter failed', details: e.message }); }
-});
-
-app.post('/api/flow/start', requireAuth, async (req, res) => {
-  try {
-    const { matter_id, case_number, court, division, client_name, first_instruction, served_document_uploaded } = req.body;
-    const ev = await recordFlowEvent({ matter_id, user_id: req.user.id, stage: 'intake', event_type: 'flow_started', source: 'app', details: { case_number, court, division, client_name, first_instruction, served_document_uploaded } });
-    if (served_document_uploaded) await recordFlowEvent({ matter_id, user_id: req.user.id, stage: 'intake', event_type: 'served_document_uploaded', source: 'app', details: { served_document_uploaded: true } });
-    if (first_instruction) await recordFlowEvent({ matter_id, user_id: req.user.id, stage: 'instruction', event_type: 'drafting_instruction', source: 'app', details: { instruction: first_instruction } });
-    res.json({ status: 'success', event: ev });
-  } catch (e) { res.status(500).json({ error: 'flow start failed', details: e.message }); }
-});
-app.post('/api/flow/event', requireAuth, async (req, res) => {
-  try { const { matter_id, stage, event_type, source, details } = req.body; const ev = await recordFlowEvent({ matter_id, user_id: req.user.id, stage, event_type, source, details }); res.json({ status: 'success', event: ev }); } catch (e) { res.status(500).json({ error: 'flow event failed', details: e.message }); }
-});
-app.get('/api/flow/:matter_id', requireAuth, async (req, res) => {
-  try {
-    const { data, error } = await supabase.from('case_flow_events').select('*').eq('matter_id', req.params.matter_id).order('created_at', { ascending: true });
-    if (error) throw error;
-    const stages = ['intake', 'consultation', 'instruction', 'drafting', 'verification', 'advocate', 'court', 'appeal', 'concourt', 'closure'];
-    const stage_status = {};
-    for (const s of stages) stage_status[s] = (data || []).some(e => e.stage === s);
-    res.json({ status: 'success', matter_id: req.params.matter_id, stage_status, events: data || [] });
-  } catch (e) { res.status(500).json({ error: 'flow get failed', details: e.message }); }
-});
-app.get('/api/flow/:matter_id/timeline', requireAuth, async (req, res) => {
-  try { const { data, error } = await supabase.from('case_flow_events').select('*').eq('matter_id', req.params.matter_id).order('created_at', { ascending: true }); if (error) throw error; res.json({ status: 'success', timeline: data || [] }); } catch (e) { res.status(500).json({ error: 'flow timeline failed', details: e.message }); }
-});
-
-app.post('/api/send-email', async (req, res) => {
-  try { if (!resend) return res.status(400).json({ error: 'Resend not configured' }); const { to, subject, text } = req.body; await resend.emails.send({ from: 'Onus Probandi <support@onusprobandi.guru>', to, subject, text }); res.json({ status: 'success' }); } catch (e) { res.status(500).json({ error: 'send-email failed', details: e.message }); }
-});
-app.post('/api/whatsapp/webhook', async (req, res) => {
-  try { const { from, body, language } = req.body || {}; const reply = await callDeepSeek(`You are Onus Probandi community legal assistant for South Africa. Reply in ${language || 'English'} briefly.`, `USER: ${body || ''}`); if (supabase) await supabase.from('whatsapp_messages').insert([{ wa_from: from, wa_to: 'system', body: body || '', reply, language: language || 'en' }]); res.json({ status: 'success', reply, language: language || 'en' }); } catch (e) { res.status(500).json({ error: 'whatsapp failed', details: e.message }); }
-});
-app.post('/api/integrations/teams', async (req, res) => { try { res.json({ status: 'success', note: 'Teams webhook accepted', received: true }); } catch (e) { res.status(500).json({ error: e.message }); } });
-app.post('/api/integrations/slack', async (req, res) => { try { res.json({ status: 'success', note: 'Slack webhook accepted', received: true }); } catch (e) { res.status(500).json({ error: e.message }); } });
-app.post('/api/billing/checkout', requireAuth, async (req, res) => { try { const { plan } = req.body; res.json({ status: 'success', plan: plan || 'founding', note: 'Payment provider not connected. Contact support@onusprobandi.guru.', checkout_url: null }); } catch (e) { res.status(500).json({ error: 'billing checkout failed', details: e.message }); } });
-app.post('/api/billing/webhook', async (req, res) => { try { const { event_id, email, plan, payload } = req.body || {}; if (supabase && email) await supabase.from('users').update({ plan: plan || 'paid' }).eq('email', email); res.json({ status: 'success', received: true, event_id, email, plan }); } catch (e) { res.status(500).json({ error: 'billing webhook failed', details: e.message }); } });
-app.get('/api/audit-trail', requireAuth, async (req, res) => { try { const { data, error } = await supabase.from('matter_audit_log').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(200); if (error) throw error; res.json({ status: 'success', trail: data || [] }); } catch (e) { res.status(500).json({ error: 'audit trail failed', details: e.message }); } });
-
-app.get('/api/admin/users', requireAdmin, async (req, res) => { try { const { data, error } = await supabase.from('users').select('*').order('created_at', { ascending: false }).limit(200); if (error) throw error; res.json({ status: 'success', users: data || [] }); } catch (e) { res.status(500).json({ error: e.message }); } });
-app.post('/api/admin/users/:id/plan', requireAdmin, async (req, res) => { try { const { plan } = req.body; const { data, error } = await supabase.from('users').update({ plan }).eq('id', req.params.id).select().single(); if (error) throw error; res.json({ status: 'success', user: data }); } catch (e) { res.status(500).json({ error: e.message }); } });
-app.get('/api/admin/dev-records', requireAdmin, async (req, res) => { try { const { data, error } = await supabase.from('dev_records').select('*').order('created_at', { ascending: false }).limit(200); if (error) throw error; res.json({ status: 'success', records: data || [] }); } catch (e) { res.status(500).json({ error: e.message }); } });
-app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
-  try {
-    const { count: users } = await supabase.from('users').select('*', { count: 'exact', head: true });
-    const { count: matters } = await supabase.from('matters').select('*', { count: 'exact', head: true });
-    const { count: audits } = await supabase.from('user_audits').select('*', { count: 'exact', head: true });
-    const { count: professions } = await supabase.from('professions').select('*', { count: 'exact', head: true });
-    res.json({ status: 'success', users: users || 0, matters: matters || 0, audits: audits || 0, professions: professions || 0 });
-  } catch (e) { res.status(500).json({ error: 'metrics failed', details: e.message }); }
-});
-app.get('/api/admin/seed-all', requireAdmin, async (req, res) => {
-  try { const out = await seedProfessions(); await seedDeviation(); await seedAgents(); await seedWesselsAnchors(); res.json({ status: 'success', ...out }); } catch (e) { res.status(500).json({ error: 'seed-all failed', details: e.message }); }
-});
-app.get('/api/admin/seed-professions', requireAdmin, async (req, res) => {
-  try { const out = await seedProfessions(); res.json({ status: 'success', ...out }); } catch (e) { res.status(500).json({ error: 'seed-professions failed', details: e.message }); }
-});
-
-// ===== BOOT =====
-app.listen(port, async () => {
-  console.log(`Server v3.1.0 running on port ${port}`);
-  try {
-    await ensureTables();
-    await seedWessels();
-    await seedWesselsAnchors();
-    await seedDeviation();
-    await seedAgents();
-    await seedProfessions();
-  } catch (e) { console.error('Boot warning:', e.message); }
-});
+    if (
