@@ -21,19 +21,15 @@ app.use(helmet());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-const emailLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many email requests, try again in a minute.' }
-});
+const emailLimiter = rateLimit({ windowMs: 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many email requests, try again in a minute.' } });
 app.use('/api/send-email', emailLimiter);
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY) : null;
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
+const ADMIN_SECRET = process.env.ADMIN_SECRET || null;
+const RENDER_URL = process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com';
 
 // ===== 0. TAXONOMY =====
 const detectAuthority = (sourceType, citation = '') => {
@@ -54,12 +50,22 @@ const detectCourt = (citation = '') => {
   if (c.includes('ZALAC')) return 'Labour Appeal Court';
   if (c.includes('ZALC')) return 'Labour Court';
   if (c.includes('ZALCC')) return 'Land Claims Court';
+  if (c.includes('CCMA')) return 'CCMA';
   if (/ZA[A-Z]{2,}HC/.test(c)) return 'High Court';
+  if (/ZA[A-Z]{2,}MC/.test(c)) return "Magistrates' Court";
+  if (/ZA[A-Z]{2,}RC/.test(c)) return 'Regional Court';
   return 'Unclassified';
 };
 const detectYear = (citation = '', fallback = null) => {
   const m = (citation || '').match(/(19|20)\d{2}/);
   return m ? parseInt(m[0], 10) : (fallback || null);
+};
+const canonicaliseCitation = (raw) => {
+  const m = (raw || '').match(/^(?:.*?)(?:\[\d{4}\]|(\d{4}))?\s*([A-Z]{2,}[A-Z0-9]*)\s*(\d+)?/);
+  const year = m?.[1] || (raw || '').match(/\d{4}/)?.[0] || null;
+  const court_code = m?.[2] || null;
+  const number = m?.[3] || null;
+  return { raw, year, court_code, number, canonical: `${year || ''} ${court_code || ''} ${number || ''}`.trim() };
 };
 
 // ===== 1. TABLES =====
@@ -82,6 +88,20 @@ async function ensureTables() {
     `create table if not exists ludus_simulations (id uuid primary key default gen_random_uuid(), title text, profession text default 'legal', scenario_text text, expected_authorities text[], expected_errors_to_avoid text[], created_at timestamptz default now());`,
     `create table if not exists creditrehab_disputes (id uuid primary key default gen_random_uuid(), user_id uuid, account_name text, dispute_type text, letter_body text, status text default 'open', escalated_matter_id uuid, created_at timestamptz default now());`,
     `create table if not exists judgment_bodies (id uuid primary key default gen_random_uuid(), record_id text unique, case_number text, citation text, court text, judgment_date date, body_text text, body_sha256 text, updated_at timestamptz default now());`,
+    `create table if not exists users (id uuid primary key default gen_random_uuid(), email text unique, name text, profession text default 'lawyer', profession_slug text default 'lawyer', plan text default 'trial', trial_expires_at timestamptz default (now() + interval '14 days'), created_at timestamptz default now());`,
+    `create table if not exists user_audits (id uuid primary key default gen_random_uuid(), user_id uuid, citation text, record_id text, status text, result_json jsonb, created_at timestamptz default now());`,
+    `create table if not exists inbox_messages (id uuid primary key default gen_random_uuid(), from_email text, to_email text, subject text, body text, created_at timestamptz default now());`,
+    `create table if not exists deviation_entries (id uuid primary key default gen_random_uuid(), overruled_case text, overruled_citation text, overruling_authority text, overruling_citation text, ground_of_reversal text, jurisdiction text default 'ZA', effective_date date, is_active boolean default true, created_at timestamptz default now());`,
+    `create table if not exists judgment_anchors (id uuid primary key default gen_random_uuid(), record_id text unique, quote_anchors jsonb, test_anchors jsonb, created_at timestamptz default now());`,
+    `create table if not exists memory_vault (id uuid primary key default gen_random_uuid(), user_id uuid, matter_id uuid, memory_type text, content text, embedding jsonb, created_at timestamptz default now());`,
+    `create table if not exists rsi_proposals (id uuid primary key default gen_random_uuid(), user_id uuid, matter_id uuid, proposal_type text, content jsonb, status text default 'pending', approved_by uuid, created_at timestamptz default now());`,
+    `create table if not exists advocate_briefs (id uuid primary key default gen_random_uuid(), matter_id uuid, user_id uuid, brief_text text, bundle_ref text, status text default 'open', created_at timestamptz default now());`,
+    `create table if not exists court_events (id uuid primary key default gen_random_uuid(), matter_id uuid, event_type text, event_date date, details jsonb, created_at timestamptz default now());`,
+    `create table if not exists appeal_tracks (id uuid primary key default gen_random_uuid(), matter_id uuid, lower_court text, higher_court text, grounds jsonb, status text default 'open', created_at timestamptz default now());`,
+    `create table if not exists agents (id uuid primary key default gen_random_uuid(), slug text unique, name text, purpose text, tools text[], prompt_template text, model text default 'deepseek-chat', max_steps int default 10, is_active boolean default true, created_at timestamptz default now());`,
+    `create table if not exists agent_runs (id uuid primary key default gen_random_uuid(), agent_slug text, user_id uuid, matter_id uuid, goal text, plan jsonb, steps jsonb, result jsonb, status text default 'running', created_at timestamptz default now(), completed_at timestamptz);`,
+    `create table if not exists professions (id uuid primary key default gen_random_uuid(), slug text unique, name text, category text, chamber_label text, study_label text, tools text[], ruleset jsonb, templates jsonb, created_at timestamptz default now());`,
+    `create table if not exists profession_tools (id uuid primary key default gen_random_uuid(), profession_slug text, tool_slug text, tool_name text, tool_description text, tool_endpoint text, is_active boolean default true);`,
     `alter table if exists judicial_error add column if not exists test_applied text;`,
     `alter table if exists judgments add column if not exists authority_level text default 'UNCLASSIFIED';`,
     `alter table if exists judgments add column if not exists source_type text;`
@@ -288,8 +308,33 @@ async function seedWessels() {
   } catch (e) { console.error('Seed warning:', e.message); }
 }
 
-// ===== 3. CSV INGEST =====
-app.post('/api/admin/bulk-cases', upload.array('documents', 20), async (req, res) => {
+// ===== 3. AUTH MIDDLEWARE =====
+const requireAuth = async (req, res, next) => {
+  try {
+    const auth = req.headers.authorization || '';
+    const token = auth.replace('Bearer ', '').trim();
+    if (!token) return res.status(401).json({ error: 'Unauthorized' });
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    if (error || !user) return res.status(401).json({ error: 'Unauthorized' });
+    req.user = user; next();
+  } catch (e) { res.status(401).json({ error: 'Unauthorized' }); }
+};
+const requireAdmin = (req, res, next) => {
+  const secret = req.headers['x-admin-secret'];
+  if (!ADMIN_SECRET || secret !== ADMIN_SECRET) return res.status(401).json({ error: 'Admin required' });
+  next();
+};
+const requireTrial = async (req, res, next) => {
+  try {
+    const { data: user } = await supabase.from('users').select('plan, trial_expires_at').eq('email', req.user.email).maybeSingle();
+    if (!user) return res.status(401).json({ error: 'User not found' });
+    if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
+    next();
+  } catch (e) { next(); }
+};
+
+// ===== 4. CSV INGEST =====
+app.post('/api/admin/bulk-cases', requireAdmin, upload.array('documents', 20), async (req, res) => {
   try {
     if (!req.files || !req.files.length) return res.status(400).json({ error: 'No files' });
     let totalCases = 0; let errors = [];
@@ -324,9 +369,10 @@ app.post('/api/admin/bulk-cases', upload.array('documents', 20), async (req, res
   } catch (e) { res.status(500).json({ error: 'bulk-cases failed', details: e.message }); }
 });
 
-// ===== 4. ROUTES =====
+// ===== 5. ONUS ROUTES =====
 const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
-app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
+
+app.post('/api/onus/multi-cojudge', requireAuth, uploadFields, async (req, res) => {
   try {
     const notes = req.body.notes || 'No specific notes provided.'; let referenceText = '', draftText = '';
     if (req.files?.referenceFiles) for (const f of req.files.referenceFiles) referenceText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
@@ -336,6 +382,26 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
     res.json({ status: 'success', analysis: await callDeepSeek(sys, usr) });
   } catch (e) { res.status(500).json({ error: 'Multi-cojudge failed', details: e.message }); }
 });
+
+app.get('/api/onus/search', async (req, res) => {
+  try {
+    const { q, court, year, test, limit = 50 } = req.query;
+    let query = supabase.from('judgments').select('id, case_name, citation, court, year, summary, authority_level, source_type, created_at').neq('source_type', 'chunk').order('year', { ascending: false }).limit(parseInt(limit));
+    if (q) query = query.or(`case_name.ilike.%${q}%,citation.ilike.%${q}%,summary.ilike.%${q}%`);
+    if (court) query = query.eq('court', court);
+    if (year) query = query.eq('year', parseInt(year));
+    const { data, error } = await query;
+    if (error) throw error;
+    let results = data || [];
+    if (test) {
+      const { data: apps } = await supabase.from('test_applications').select('judgment_id').eq('test_id', test);
+      const ids = new Set((apps || []).map(a => a.judgment_id));
+      results = results.filter(r => ids.has(r.id));
+    }
+    res.json({ status: 'success', count: results.length, results });
+  } catch (e) { res.status(500).json({ error: 'search failed', details: e.message }); }
+});
+
 app.get('/api/onus/library', async (req, res) => {
   try {
     const { data, error } = await supabase.from('judgments').select('id, case_name, citation, court, year, status, authority_level, source_type, created_at').neq('source_type', 'chunk').order('created_at', { ascending: false }).limit(200);
@@ -343,7 +409,8 @@ app.get('/api/onus/library', async (req, res) => {
     res.json({ status: 'success', library: data || [] });
   } catch (e) { res.status(500).json({ error: 'library failed', details: e.message }); }
 });
-app.post('/api/onus/multi-draft', upload.array('documents', 10), async (req, res) => {
+
+app.post('/api/onus/multi-draft', requireAuth, upload.array('documents', 10), async (req, res) => {
   try {
     const instructions = req.body.instructions || 'Draft a legal document based on these files.'; let combined = '';
     if (req.files?.length) for (const f of req.files) combined += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
@@ -351,7 +418,8 @@ app.post('/api/onus/multi-draft', upload.array('documents', 10), async (req, res
     res.json({ status: 'success', draft, text: draft });
   } catch (e) { res.status(500).json({ error: 'multi-draft failed', details: e.message }); }
 });
-app.post('/api/onus/redraft', uploadFields, async (req, res) => {
+
+app.post('/api/onus/redraft', requireAuth, uploadFields, async (req, res) => {
   try {
     const notes = req.body.notes || 'Rewrite the draft to fix all errors.'; let draftText = '', refText = '';
     if (req.files?.draftFiles) for (const f of req.files.draftFiles) draftText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
@@ -362,7 +430,8 @@ app.post('/api/onus/redraft', uploadFields, async (req, res) => {
     res.json({ status: 'success', draft: redraft, text: redraft });
   } catch (e) { res.status(500).json({ error: 'redraft failed', details: e.message }); }
 });
-app.post('/api/admin/bulk-brain', upload.array('documents', 50), async (req, res) => {
+
+app.post('/api/admin/bulk-brain', requireAdmin, upload.array('documents', 50), async (req, res) => {
   try {
     if (!req.files?.length) return res.status(400).json({ error: 'No documents' });
     const knowledgeType = req.body.knowledgeType || 'SAFLII Case Law'; let successCount = 0;
@@ -373,6 +442,7 @@ app.post('/api/admin/bulk-brain', upload.array('documents', 50), async (req, res
     res.json({ status: 'success', message: `Fed ${successCount} chunks from ${req.files.length} files!` });
   } catch (e) { res.status(500).json({ error: 'bulk brain failed', details: e.message }); }
 });
+
 const handleBrainUpload = async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No document' });
@@ -381,15 +451,16 @@ const handleBrainUpload = async (req, res) => {
     res.json({ status: 'success', message: `Fed ${count} chunks!` });
   } catch (e) { res.status(500).json({ error: 'failed', details: e.message }); }
 };
-app.post('/api/admin/upload-brain', upload.single('document'), handleBrainUpload);
-app.post('/api/onus/upload-brain', upload.single('document'), handleBrainUpload);
-app.post('/api/onus/draft', async (req, res) => {
+app.post('/api/admin/upload-brain', requireAdmin, upload.single('document'), handleBrainUpload);
+app.post('/api/onus/upload-brain', requireAuth, upload.single('document'), handleBrainUpload);
+
+app.post('/api/onus/draft', requireAuth, async (req, res) => {
   try { const facts = req.body.facts || req.body.prompt || req.body.text || req.body.instructions; res.json({ status: 'success', draft: await callDeepSeek(`You are a South African legal AI. Draft a document.`, facts) }); } catch (e) { res.status(500).json({ error: 'draft failed', details: e.message }); }
 });
-app.post('/api/onus/research', async (req, res) => {
+app.post('/api/onus/research', requireAuth, async (req, res) => {
   try { const q = req.body.researchQuery || req.body.query || req.body.text; res.json({ status: 'success', research: await callDeepSeek(`You are a senior legal researcher.`, q) }); } catch (e) { res.status(500).json({ error: 'research failed', details: e.message }); }
 });
-app.post('/api/judges/draft-judgment', async (req, res) => {
+app.post('/api/judges/draft-judgment', requireAuth, async (req, res) => {
   try {
     const { judgeNotes, advocateA_Heads, advocateB_Heads, language } = req.body;
     const draft = await callDeepSeek(`You are a South African Judge. Draft a judgment in ${language || 'English'}.`, `JUDGE NOTES: ${judgeNotes || ''}\nAPPLICANT HEADS: ${advocateA_Heads || ''}\nRESPONDENT HEADS: ${advocateB_Heads || ''}`);
@@ -397,7 +468,7 @@ app.post('/api/judges/draft-judgment', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'judgment failed' }); }
 });
 
-// ===== 5. VERITY AUDIT + 11 JUDGES =====
+// ===== 6. VERITY AUDIT + 11 JUDGES =====
 const JUDGE_MANDATES = [
   { id: 1, mandate: 'Citation & Existence' }, { id: 2, mandate: 'Paragraph & Quotation' }, { id: 3, mandate: 'Test Application' },
   { id: 4, mandate: 'Authority & Hierarchy' }, { id: 5, mandate: 'Adverse Authority' }, { id: 6, mandate: 'Procedural & Condonation' },
@@ -414,9 +485,7 @@ function evaluateJudge(judge, auditResult, citationText) {
   const confirm = (r, a) => ({ judge_id: id, mandate, verdict: 'CONFIRM', reason: r, anchor: a || '' });
 
   const citationVerified = String(auditResult.status || '').toUpperCase() === 'VERIFIED' && Number(auditResult.internal_library?.matches || 0) > 0;
-  if (!citationVerified) {
-    return overturn('Hard precondition failed: citation not verified in primary-source library. All judges fail closed.', 'citation-existence-precondition');
-  }
+  if (!citationVerified) return overturn('Hard precondition failed: citation not verified in primary-source library. All judges fail closed.', 'citation-existence-precondition');
 
   if (id === 1) return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText);
   if (id === 2) {
@@ -464,7 +533,7 @@ async function addJudgesGate(auditResult, citationText) {
   return { ...auditResult, judges, pre_print_status, certificate };
 }
 
-app.post('/api/onus/judgment-body', async (req, res) => {
+app.post('/api/onus/judgment-body', requireAdmin, async (req, res) => {
   try {
     const { record_id, case_number, citation, court, judgment_date, body_text } = req.body;
     if (!record_id || !body_text) return res.status(400).json({ error: 'record_id and body_text required' });
@@ -475,106 +544,63 @@ app.post('/api/onus/judgment-body', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// ===== v1.3.0: Wessels exact-match, then exact citation match, then exact case-name match, then embedding, then DeepSeek =====
 app.post('/api/onus/audit', async (req, res) => {
   try {
     const citationText = req.body.citation || req.body.citationText || req.body.query;
     if (!citationText) return res.status(400).json({ error: 'Citation required' });
     let auditResult = null;
-
     const norm = normaliseCitation(citationText);
+    const canon = canonicaliseCitation(norm);
 
-    // STEP 1: Wessels exact match (hardcoded — fastest path)
     if (norm === WESSELS_CASE_NUMBER) {
       auditResult = {
         status: 'VERIFIED',
-        parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT },
-        flags: [],
-        authority_level: 'BINDING_PRECEDENT',
+        parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT, canonical: canon },
+        flags: [], authority_level: 'BINDING_PRECEDENT',
         audit_trail: 'Matched internal record by case number.',
         internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() },
         lookup_order: ['internal_library', 'external_primary_source'],
         external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
-        model_recall_used: false,
-        deviation_database: { queried: true, entries: [] }
+        model_recall_used: false, deviation_database: { queried: true, entries: [] }
       };
     }
 
-    // STEP 1B: Exact citation match (before embedding) — fixes the embedding trap
     if (!auditResult && supabase) {
       try {
-        const { data: exactMatch } = await supabase
-          .from('judgments')
-          .select('id, case_name, citation, court, authority_level, source_type, created_at')
-          .eq('citation', norm)
-          .limit(1)
-          .maybeSingle();
-
+        const { data: exactMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').eq('citation', norm).limit(1).maybeSingle();
         if (exactMatch?.id) {
           auditResult = {
             status: 'VERIFIED',
-            parsed_data: {
-              case_name: exactMatch.case_name,
-              citation: exactMatch.citation,
-              court: exactMatch.court || detectCourt(exactMatch.citation)
-            },
-            flags: [],
-            authority_level: exactMatch.authority_level || 'UNCLASSIFIED',
+            parsed_data: { case_name: exactMatch.case_name, citation: exactMatch.citation, court: exactMatch.court || detectCourt(exactMatch.citation), canonical: canon },
+            flags: [], authority_level: exactMatch.authority_level || 'UNCLASSIFIED',
             audit_trail: 'Matched internal record by exact citation.',
-            internal_library: {
-              queried: true,
-              matches: 1,
-              matched_by: 'exact_citation',
-              record_id: exactMatch.id,
-              date_added: exactMatch.created_at
-            },
+            internal_library: { queried: true, matches: 1, matched_by: 'exact_citation', record_id: exactMatch.id, date_added: exactMatch.created_at },
             lookup_order: ['internal_library', 'external_primary_source'],
             external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
-            model_recall_used: false,
-            deviation_database: { queried: true, entries: [] }
+            model_recall_used: false, deviation_database: { queried: true, entries: [] }
           };
         }
       } catch (e) {}
     }
 
-    // STEP 1C: Exact case_name match (fallback for case-name citations like "Mthembu v Letsela")
     if (!auditResult && supabase) {
       try {
-        const { data: nameMatch } = await supabase
-          .from('judgments')
-          .select('id, case_name, citation, court, authority_level, source_type, created_at')
-          .ilike('case_name', `%${norm}%`)
-          .limit(1)
-          .maybeSingle();
-
+        const { data: nameMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').ilike('case_name', `%${norm}%`).limit(1).maybeSingle();
         if (nameMatch?.id) {
           auditResult = {
             status: 'VERIFIED',
-            parsed_data: {
-              case_name: nameMatch.case_name,
-              citation: nameMatch.citation,
-              court: nameMatch.court || detectCourt(nameMatch.citation)
-            },
-            flags: [],
-            authority_level: nameMatch.authority_level || 'UNCLASSIFIED',
+            parsed_data: { case_name: nameMatch.case_name, citation: nameMatch.citation, court: nameMatch.court || detectCourt(nameMatch.citation), canonical: canon },
+            flags: [], authority_level: nameMatch.authority_level || 'UNCLASSIFIED',
             audit_trail: 'Matched internal record by case name.',
-            internal_library: {
-              queried: true,
-              matches: 1,
-              matched_by: 'case_name',
-              record_id: nameMatch.id,
-              date_added: nameMatch.created_at
-            },
+            internal_library: { queried: true, matches: 1, matched_by: 'case_name', record_id: nameMatch.id, date_added: nameMatch.created_at },
             lookup_order: ['internal_library', 'external_primary_source'],
             external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
-            model_recall_used: false,
-            deviation_database: { queried: true, entries: [] }
+            model_recall_used: false, deviation_database: { queried: true, entries: [] }
           };
         }
       } catch (e) {}
     }
 
-    // STEP 2: Embedding lookup (fuzzy — last resort before DeepSeek)
     if (!auditResult && openai && supabase) {
       try {
         const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: citationText });
@@ -582,35 +608,29 @@ app.post('/api/onus/audit', async (req, res) => {
         if (matched?.length) {
           const m = matched[0];
           const mCite = String(m.citation || '').trim();
-          if (!mCite || mCite === '—' || mCite === '-') {
-            // skip corrupt duplicate
-          } else {
+          if (!mCite || mCite === '—' || mCite === '-') {} else {
             auditResult = {
               status: 'VERIFIED',
-              parsed_data: { case_name: m.case_name, citation: m.citation || citationText, court: m.court || detectCourt(m.citation || citationText) },
-              flags: [],
-              authority_level: m.authority_level || 'UNCLASSIFIED',
+              parsed_data: { case_name: m.case_name, citation: m.citation || citationText, court: m.court || detectCourt(m.citation || citationText), canonical: canon },
+              flags: [], authority_level: m.authority_level || 'UNCLASSIFIED',
               audit_trail: 'Matched against Master Brain (real record).',
               internal_library: { queried: true, matches: matched.length, matched_by: 'embedding_similarity', record_id: m.id, date_added: m.created_at },
               lookup_order: ['internal_library', 'external_primary_source'],
               external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
-              model_recall_used: false,
-              deviation_database: { queried: true, entries: [] }
+              model_recall_used: false, deviation_database: { queried: true, entries: [] }
             };
           }
         }
       } catch (e) {}
     }
 
-    // STEP 3: DeepSeek fallback
     if (!auditResult) {
       const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
       const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
-      try { auditResult = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE'; auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; LPC certificate withheld)'; auditResult.authority_level = 'UNCLASSIFIED'; } catch { auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' }; }
+      try { auditResult = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE'; auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; certificate withheld)'; auditResult.authority_level = 'UNCLASSIFIED'; } catch { auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' }; }
       auditResult.model_recall_used = true; auditResult.internal_library = auditResult.internal_library || { queried: false, matches: 0 };
     }
 
-    // Ensure UNVERIFIABLE never has matches > 0
     if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') {
       auditResult.internal_library = auditResult.internal_library || { queried: true, matches: 0 };
       auditResult.internal_library.matches = 0;
@@ -633,12 +653,12 @@ app.post('/api/onus/audit', async (req, res) => {
     } catch (e) {}
 
     try { auditResult = await addJudgesGate(auditResult, citationText); } catch (je) { auditResult.judges = JUDGE_MANDATES.map(j => ({ judge_id: j.id, mandate: j.mandate, verdict: 'OVERTURN', reason: `Judge gate error: ${je.message}`, anchor: '' })); auditResult.pre_print_status = 'LOCKED'; auditResult.certificate = 'WITHHELD'; }
-    if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' }; else auditResult.lpc_compliance = { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' };
+    if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') auditResult.verity_certificate = { certificate_id: `VERITY-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' }; else auditResult.verity_certificate = { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' };
     res.json({ success: true, ...auditResult });
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
 
-// ===== 5B. LIBRARY SYNC (idempotent) =====
+// ===== 7. LIBRARY SYNC =====
 async function syncOneRecord(rec) {
   const record_id = rec.record_id || rec.id || null;
   const case_number = rec.case_number || rec.caseNumber || null;
@@ -650,135 +670,358 @@ async function syncOneRecord(rec) {
   const explicitAuthority = rec.authority_level || null;
   const authority_level = explicitAuthority || (citation ? detectAuthority('court_case', citation) : 'UNCLASSIFIED');
   const status = rec.status || 'Good Law';
-
-  if (!record_id || !body_text || body_text.length < 50) {
-    return { ok: false, reason: 'missing record_id or body_text' };
-  }
-  const clean = cleanText(body_text);
-  const hash = sha256(clean);
-
-  let existingRecordId = null;
-  let existingJudgmentId = null;
-
-  if (case_number) {
-    const { data: jb } = await supabase.from('judgment_bodies').select('record_id').eq('case_number', case_number).limit(1).maybeSingle();
-    if (jb?.record_id) existingRecordId = jb.record_id;
-  }
-  if (case_name) {
-    const { data: j } = await supabase.from('judgments').select('id').ilike('case_name', case_name).limit(1).maybeSingle();
-    if (j?.id) existingJudgmentId = j.id;
-  }
-  if (!existingJudgmentId && citation) {
-    const { data: j } = await supabase.from('judgments').select('id').eq('citation', citation).limit(1).maybeSingle();
-    if (j?.id) existingJudgmentId = j.id;
-  }
-
+  if (!record_id || !body_text || body_text.length < 50) return { ok: false, reason: 'missing record_id or body_text' };
+  const clean = cleanText(body_text); const hash = sha256(clean);
+  let existingRecordId = null; let existingJudgmentId = null;
+  if (case_number) { const { data: jb } = await supabase.from('judgment_bodies').select('record_id').eq('case_number', case_number).limit(1).maybeSingle(); if (jb?.record_id) existingRecordId = jb.record_id; }
+  if (case_name) { const { data: j } = await supabase.from('judgments').select('id').ilike('case_name', case_name).limit(1).maybeSingle(); if (j?.id) existingJudgmentId = j.id; }
+  if (!existingJudgmentId && citation) { const { data: j } = await supabase.from('judgments').select('id').eq('citation', citation).limit(1).maybeSingle(); if (j?.id) existingJudgmentId = j.id; }
   const finalRecordId = existingRecordId || record_id;
-
-  const { error: eBody } = await supabase.from('judgment_bodies').upsert([{
-    record_id: finalRecordId, case_number, citation, court, judgment_date, body_text: clean, body_sha256: hash, updated_at: new Date().toISOString()
-  }], { onConflict: 'record_id' });
+  const { error: eBody } = await supabase.from('judgment_bodies').upsert([{ record_id: finalRecordId, case_number, citation, court, judgment_date, body_text: clean, body_sha256: hash, updated_at: new Date().toISOString() }], { onConflict: 'record_id' });
   if (eBody) return { ok: false, reason: 'judgment_bodies: ' + eBody.message };
-
   let embedding = null;
-  if (openai) {
-    try {
-      const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: clean.substring(0, 6000) });
-      embedding = emb.data[0].embedding;
-    } catch (ee) { return { ok: false, reason: 'embedding: ' + ee.message }; }
-  }
-
+  if (openai) { try { const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: clean.substring(0, 6000) }); embedding = emb.data[0].embedding; } catch (ee) { return { ok: false, reason: 'embedding: ' + ee.message }; } }
   const year = detectYear(citation, judgment_date ? parseInt(String(judgment_date).slice(0, 4), 10) : null);
-
-  if (existingJudgmentId) {
-    const { error: eUp } = await supabase.from('judgments').update({
-      case_name, citation, court, year, summary: clean.substring(0, 2000), authority_level, source_type: 'court_case', embedding
-    }).eq('id', existingJudgmentId);
-    if (eUp) return { ok: false, reason: 'judgments update: ' + eUp.message };
-  } else {
-    const { error: eIns } = await supabase.from('judgments').insert([{
-      case_name, citation, court, year, summary: clean.substring(0, 2000), status, authority_level, source_type: 'court_case', embedding
-    }]);
-    if (eIns) return { ok: false, reason: 'judgments insert: ' + eIns.message };
-  }
+  if (existingJudgmentId) { const { error: eUp } = await supabase.from('judgments').update({ case_name, citation, court, year, summary: clean.substring(0, 2000), authority_level, source_type: 'court_case', embedding }).eq('id', existingJudgmentId); if (eUp) return { ok: false, reason: 'judgments update: ' + eUp.message }; }
+  else { const { error: eIns } = await supabase.from('judgments').insert([{ case_name, citation, court, year, summary: clean.substring(0, 2000), status, authority_level, source_type: 'court_case', embedding }]); if (eIns) return { ok: false, reason: 'judgments insert: ' + eIns.message }; }
   return { ok: true, record_id: finalRecordId, citation };
 }
 
-app.post('/api/onus/library-sync', async (req, res) => {
-  try {
-    const rec = req.body || {};
-    const result = await syncOneRecord(rec);
-    if (!result.ok) return res.status(400).json({ status: 'failed', reason: result.reason });
-    res.json({ status: 'synced', ...result });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+app.post('/api/onus/library-sync', requireAuth, async (req, res) => {
+  try { const result = await syncOneRecord(req.body || {}); if (!result.ok) return res.status(400).json({ status: 'failed', reason: result.reason }); res.json({ status: 'synced', ...result }); } catch (e) { res.status(500).json({ error: e.message }); }
 });
-
-app.post('/api/onus/library-sync-batch', async (req, res) => {
+app.post('/api/onus/library-sync-batch', requireAuth, async (req, res) => {
   try {
     const records = Array.isArray(req.body?.records) ? req.body.records : (Array.isArray(req.body) ? req.body : []);
     if (!records.length) return res.status(400).json({ error: 'records[] required' });
     let synced = 0, skipped = 0, failed = 0; const failures = [];
-    for (const rec of records) {
-      const r = await syncOneRecord(rec);
-      if (r.ok) synced++;
-      else if (r.reason && /missing record_id|missing citation|missing body/.test(r.reason)) skipped++;
-      else { failed++; failures.push({ citation: rec.citation || rec.case_name || 'unknown', reason: r.reason }); }
-    }
+    for (const rec of records) { const r = await syncOneRecord(rec); if (r.ok) synced++; else if (r.reason && /missing record_id|missing citation|missing body/.test(r.reason)) skipped++; else { failed++; failures.push({ citation: rec.citation || rec.case_name || 'unknown', reason: r.reason }); } }
     res.json({ status: 'complete', total: records.length, synced, skipped, failed, failures });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
-
-// ===== 5C. LIBRARY REINDEX =====
-app.post('/api/onus/library-reindex', async (req, res) => {
+app.post('/api/onus/library-reindex', requireAdmin, async (req, res) => {
   try {
     if (!openai) return res.status(400).json({ error: 'OpenAI not configured' });
     const limit = parseInt(req.body?.limit || '200', 10);
     const { data: rows, error } = await supabase.from('judgments').select('id, citation, case_name, summary').is('embedding', null).neq('source_type', 'chunk').limit(limit);
     if (error) throw error;
     let updated = 0; const failures = [];
-    for (const row of rows || []) {
-      const text = (row.summary || '').trim();
-      if (!text) { failures.push({ id: row.id, reason: 'empty summary' }); continue; }
-      try {
-        const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: text.substring(0, 6000) });
-        const { error: eUp } = await supabase.from('judgments').update({ embedding: emb.data[0].embedding }).eq('id', row.id);
-        if (eUp) failures.push({ id: row.id, reason: eUp.message });
-        else updated++;
-      } catch (e) { failures.push({ id: row.id, reason: e.message }); }
-    }
+    for (const row of rows || []) { const text = (row.summary || '').trim(); if (!text) { failures.push({ id: row.id, reason: 'empty summary' }); continue; } try { const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: text.substring(0, 6000) }); const { error: eUp } = await supabase.from('judgments').update({ embedding: emb.data[0].embedding }).eq('id', row.id); if (eUp) failures.push({ id: row.id, reason: eUp.message }); else updated++; } catch (e) { failures.push({ id: row.id, reason: e.message }); } }
     res.json({ status: 'complete', scanned: (rows || []).length, updated, failures });
   } catch (e) { res.status(500).json({ error: 'reindex failed', details: e.message }); }
 });
 
-// ===== 6. HEALTH & BOOT =====
+// ===== 8. MATTERS =====
+app.post('/api/matters', requireAuth, async (req, res) => {
+  try {
+    const { title, client_name, case_reference, court_level, court_division, judgment_reserved_date } = req.body;
+    const { data, error } = await supabase.from('matters').insert([{ user_id: req.user.id, title, client_name, case_reference, court_level, court_division, judgment_reserved_date }]).select().single();
+    if (error) throw error;
+    res.json({ status: 'success', matter: data });
+  } catch (e) { res.status(500).json({ error: 'matter create failed', details: e.message }); }
+});
+app.get('/api/matters', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('matters').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', matters: data || [] }); } catch (e) { res.status(500).json({ error: 'matters failed', details: e.message }); }
+});
+app.post('/api/matters/:id/documents', requireAuth, upload.array('documents', 50), async (req, res) => {
+  try {
+    const matter_id = req.params.id;
+    const { data: matter } = await supabase.from('matters').select('id').eq('id', matter_id).eq('user_id', req.user.id).maybeSingle();
+    if (!matter) return res.status(404).json({ error: 'Matter not found' });
+    let uploaded = 0; const errors = [];
+    for (const file of req.files || []) { try { const text = await extractTextFromFile(file); const { error } = await supabase.from('matter_documents').insert([{ matter_id, file_name: file.originalname, document_type: file.mimetype, extracted_text: text }]); if (error) errors.push(error.message); else uploaded++; } catch (ee) { errors.push(ee.message); } }
+    res.json({ status: 'success', uploaded, errors });
+  } catch (e) { res.status(500).json({ error: 'document upload failed', details: e.message }); }
+});
+app.get('/api/matters/:id/documents', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('matter_documents').select('id, file_name, document_type, uploaded_at').eq('matter_id', req.params.id).order('uploaded_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', documents: data || [] }); } catch (e) { res.status(500).json({ error: 'documents failed', details: e.message }); }
+});
+app.post('/api/matters/:id/review', requireAuth, async (req, res) => {
+  try {
+    const { columns } = req.body;
+    const { data: docs } = await supabase.from('matter_documents').select('extracted_text, file_name').eq('matter_id', req.params.id);
+    if (!docs?.length) return res.status(400).json({ error: 'No documents in matter' });
+    const results = [];
+    for (const doc of docs) {
+      const prompt = `Extract the following columns from this document. Return JSON with one key per column.\nCOLUMNS: ${JSON.stringify(columns)}\nDOCUMENT: ${(doc.extracted_text || '').substring(0, 30000)}`;
+      const raw = await callDeepSeek(`You are a legal document analyst. Extract structured data. Output strict JSON.`, prompt);
+      let row; try { row = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { row = { error: 'parse failed' }; }
+      results.push({ file_name: doc.file_name, ...row });
+    }
+    res.json({ status: 'success', columns, count: results.length, rows: results });
+  } catch (e) { res.status(500).json({ error: 'review failed', details: e.message }); }
+});
+
+// ===== 9. VOICE-TO-DRAFT + TEMPLATES =====
+const SA_TEMPLATES = ['Summons', 'Notice of Intention to Defend', 'Founding Affidavit', 'Notice of Motion', 'Plea', 'Exception', 'Heads of Argument', 'Rescission Application', 'Notice of Appeal', 'Application for Leave to Appeal', 'Warrant of Arrest', 'Notice of Set Down', 'Subpoena', 'Affidavit', 'Notice of Withdrawal', 'Notice of Amendment'];
+app.get('/api/onus/templates', (req, res) => res.json({ status: 'success', templates: SA_TEMPLATES }));
+app.post('/api/onus/voice-draft', requireAuth, async (req, res) => {
+  try {
+    const { matter_id, transcript, template, court, division, case_number, parties, relief, facts } = req.body;
+    if (!transcript && !template) return res.status(400).json({ error: 'transcript or template required' });
+    const templateName = template || 'Legal Document';
+    const sys = `You are a South African legal drafter. Draft a ${templateName} for the ${court || 'High Court'} ${division ? ', ' + division : ''}. Use South African legal style, correct headings, parties, case number, and relief. Output the full document only.`;
+    const usr = `TRANSCRIPT: ${transcript || ''}\nTEMPLATE: ${templateName}\nCASE NUMBER: ${case_number || ''}\nPARTIES: ${parties || ''}\nRELIEF: ${relief || ''}\nFACTS: ${facts || ''}`;
+    const draft = await callDeepSeek(sys, usr);
+    let draftId = null;
+    if (matter_id) { const { data } = await supabase.from('matter_drafts').insert([{ matter_id, title: templateName, content: draft, instruction_used: transcript || templateName }]).select().single(); if (data) draftId = data.id; }
+    res.json({ status: 'success', template: templateName, draft, draft_id: draftId });
+  } catch (e) { res.status(500).json({ error: 'voice draft failed', details: e.message }); }
+});
+app.post('/api/onus/voice-transcribe', requireAuth, upload.single('audio'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'audio required' });
+    const transcription = await openai.audio.transcriptions.create({ file: req.file.buffer, model: 'whisper-1' });
+    res.json({ status: 'success', transcript: transcription.text });
+  } catch (e) { res.status(500).json({ error: 'transcribe failed', details: e.message }); }
+});
+app.post('/api/onus/verify-draft', requireAuth, async (req, res) => {
+  try {
+    const { draft } = req.body;
+    if (!draft) return res.status(400).json({ error: 'draft required' });
+    const citationPattern = /\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g;
+    const found = [...new Set(draft.match(citationPattern) || [])];
+    const results = [];
+    for (const cite of found) { const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) }); const j = await r.json(); results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, judges: (j.judges || []).filter(x => x.verdict === 'CONFIRM').length + '/' + (j.judges || []).length }); }
+    res.json({ status: 'success', citations_found: found.length, results });
+  } catch (e) { res.status(500).json({ error: 'verify-draft failed', details: e.message }); }
+});
+
+// ===== 10. DEVIATION =====
+app.get('/api/deviation/search', async (req, res) => {
+  try {
+    const { q, ground, court, limit = 50 } = req.query;
+    let query = supabase.from('deviation_entries').select('*').eq('is_active', true).limit(parseInt(limit));
+    if (q) query = query.or(`overruled_case.ilike.%${q}%,overruling_authority.ilike.%${q}%,ground_of_reversal.ilike.%${q}%`);
+    if (ground) query = query.ilike('ground_of_reversal', `%${ground}%`);
+    if (court) query = query.ilike('overruling_authority', `%${court}%`);
+    const { data, error } = await query;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, entries: data || [] });
+  } catch (e) { res.status(500).json({ error: 'deviation search failed', details: e.message }); }
+});
+app.post('/api/admin/deviation', requireAdmin, async (req, res) => {
+  try { const { data, error } = await supabase.from('deviation_entries').insert([req.body]).select().single(); if (error) throw error; res.json({ status: 'success', entry: data }); } catch (e) { res.status(500).json({ error: 'deviation add failed', details: e.message }); }
+});
+app.get('/api/deviation/:citation', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('judgments').select('id, case_name, citation, status, authority_level').eq('citation', req.params.citation).maybeSingle();
+    if (error) throw error;
+    if (!data) return res.json({ status: 'not_found', citation: req.params.citation });
+    const overruled = (data.status || '').toLowerCase().includes('overruled') || (data.status || '').toLowerCase().includes('set aside');
+    res.json({ status: 'success', citation: req.params.citation, case_name: data.case_name, status: data.status, overruled, authority_level: data.authority_level });
+  } catch (e) { res.status(500).json({ error: 'deviation failed', details: e.message }); }
+});
+
+// ===== 11. INBOX =====
+app.post('/api/inbox/messages', requireAuth, async (req, res) => {
+  try { const { to_email, subject, body } = req.body; const { data, error } = await supabase.from('inbox_messages').insert([{ from_email: req.user.email, to_email, subject, body }]).select().single(); if (error) throw error; res.json({ status: 'success', message: data }); } catch (e) { res.status(500).json({ error: 'send failed', details: e.message }); }
+});
+app.get('/api/inbox/messages', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('inbox_messages').select('*').or(`from_email.eq.${req.user.email},to_email.eq.${req.user.email}`).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', messages: data || [] }); } catch (e) { res.status(500).json({ error: 'inbox failed', details: e.message }); }
+});
+
+// ===== 12. ADVOCATE =====
+app.post('/api/advocate/briefs', requireAuth, async (req, res) => {
+  try { const { matter_id, brief_text, bundle_ref } = req.body; const { data, error } = await supabase.from('advocate_briefs').insert([{ matter_id, user_id: req.user.id, brief_text, bundle_ref }]).select().single(); if (error) throw error; res.json({ status: 'success', brief: data }); } catch (e) { res.status(500).json({ error: 'brief failed', details: e.message }); }
+});
+app.get('/api/advocate/briefs', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('advocate_briefs').select('*').order('created_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', briefs: data || [] }); } catch (e) { res.status(500).json({ error: 'briefs failed', details: e.message }); }
+});
+app.post('/api/advocate/opposition-risk', requireAuth, async (req, res) => {
+  try { const { draft_text } = req.body; const risk = await callDeepSeek(`You are a South African advocate. Analyze this draft and list the likely opposing arguments, the authorities for each, and the risks.`, draft_text || ''); res.json({ status: 'success', opposition_risk: risk }); } catch (e) { res.status(500).json({ error: 'opposition risk failed', details: e.message }); }
+});
+
+// ===== 13. COURT =====
+app.post('/api/court/events', requireAuth, async (req, res) => {
+  try { const { matter_id, event_type, event_date, details } = req.body; const { data, error } = await supabase.from('court_events').insert([{ matter_id, event_type, event_date, details }]).select().single(); if (error) throw error; res.json({ status: 'success', event: data }); } catch (e) { res.status(500).json({ error: 'event failed', details: e.message }); }
+});
+app.get('/api/court/events/:matter_id', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('court_events').select('*').eq('matter_id', req.params.matter_id).order('event_date', { ascending: true }); if (error) throw error; res.json({ status: 'success', events: data || [] }); } catch (e) { res.status(500).json({ error: 'events failed', details: e.message }); }
+});
+app.post('/api/court/judges-errors', requireAuth, async (req, res) => {
+  try { const { judgment_text, lower_court, higher_court } = req.body; const errors = await callDeepSeek(`You are a South African legal analyst. Identify errors in the lower court judgment: procedural flaws, misapplied tests, authority misreads, constitutional issues. List the grounds of appeal with the overruling authority for each.`, judgment_text || ''); res.json({ status: 'success', judges_errors: errors, lower_court, higher_court }); } catch (e) { res.status(500).json({ error: 'judges errors failed', details: e.message }); }
+});
+
+// ===== 14. APPEAL =====
+app.post('/api/appeal/tracks', requireAuth, async (req, res) => {
+  try { const { matter_id, lower_court, higher_court, grounds } = req.body; const { data, error } = await supabase.from('appeal_tracks').insert([{ matter_id, lower_court, higher_court, grounds }]).select().single(); if (error) throw error; res.json({ status: 'success', track: data }); } catch (e) { res.status(500).json({ error: 'appeal track failed', details: e.message }); }
+});
+app.post('/api/appeal/leave-to-appeal', requireAuth, async (req, res) => {
+  try { const { lower_court, higher_court, grounds } = req.body; const draft = await callDeepSeek(`You are a South African legal drafter. Draft an application for leave to appeal to the ${higher_court} from the ${lower_court}. Set out the grounds, the constitutional or legal issues, and the prospects of success.`, `GROUNDS: ${JSON.stringify(grounds || [])}`); res.json({ status: 'success', leave_to_appeal: draft }); } catch (e) { res.status(500).json({ error: 'leave to appeal failed', details: e.message }); }
+});
+
+// ===== 15. MEMORY =====
+app.post('/api/memory', requireAuth, async (req, res) => {
+  try {
+    const { matter_id, memory_type, content } = req.body;
+    let embedding = null;
+    if (openai && content) { try { const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: content.substring(0, 6000) }); embedding = emb.data[0].embedding; } catch (e) {} }
+    const { data, error } = await supabase.from('memory_vault').insert([{ user_id: req.user.id, matter_id, memory_type, content, embedding }]).select().single();
+    if (error) throw error;
+    res.json({ status: 'success', memory: data });
+  } catch (e) { res.status(500).json({ error: 'memory save failed', details: e.message }); }
+});
+app.get('/api/memory', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('memory_vault').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', memories: data || [] }); } catch (e) { res.status(500).json({ error: 'memory list failed', details: e.message }); }
+});
+
+// ===== 16. RSI =====
+app.post('/api/rsi/proposals', requireAuth, async (req, res) => {
+  try { const { matter_id, proposal_type, content } = req.body; const { data, error } = await supabase.from('rsi_proposals').insert([{ user_id: req.user.id, matter_id, proposal_type, content }]).select().single(); if (error) throw error; res.json({ status: 'success', proposal: data }); } catch (e) { res.status(500).json({ error: 'rsi failed', details: e.message }); }
+});
+app.get('/api/rsi/proposals', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('rsi_proposals').select('*').order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', proposals: data || [] }); } catch (e) { res.status(500).json({ error: 'rsi list failed', details: e.message }); }
+});
+
+// ===== 17. AGENTS =====
+app.get('/api/agents', async (req, res) => {
+  try { const { data, error } = await supabase.from('agents').select('*').eq('is_active', true); if (error) throw error; res.json({ status: 'success', agents: data || [] }); } catch (e) { res.status(500).json({ error: 'agents failed', details: e.message }); }
+});
+app.post('/api/agents', requireAdmin, async (req, res) => {
+  try { const { data, error } = await supabase.from('agents').insert([req.body]).select().single(); if (error) throw error; res.json({ status: 'success', agent: data }); } catch (e) { res.status(500).json({ error: 'agent create failed', details: e.message }); }
+});
+app.post('/api/agents/run', requireAuth, async (req, res) => {
+  try {
+    const { agent_slug, matter_id, goal } = req.body;
+    const { data: agent } = await supabase.from('agents').select('*').eq('slug', agent_slug).maybeSingle();
+    if (!agent) return res.status(404).json({ error: 'Agent not found' });
+    const planRaw = await callDeepSeek(`You are a legal agent planner. Decompose this goal into steps. Each step names a tool: audit, draft, research, search, verify_draft, deviation_search. Output JSON: {"steps":[{"tool":"...","input":"..."}]}`, `GOAL: ${goal}\nAGENT: ${agent.name}\nTOOLS: ${(agent.tools || []).join(', ')}`);
+    let plan; try { plan = JSON.parse(planRaw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { plan = { steps: [] }; }
+    const steps = [];
+    for (const step of (plan.steps || []).slice(0, agent.max_steps)) {
+      let output = null;
+      if (step.tool === 'audit') { const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: step.input }) }); output = await r.json(); }
+      else if (step.tool === 'draft') output = { draft: await callDeepSeek(`You are a South African legal drafter.`, step.input) };
+      else if (step.tool === 'research') output = { research: await callDeepSeek(`You are a senior legal researcher.`, step.input) };
+      else if (step.tool === 'search') { const r = await fetch(`${RENDER_URL}/api/onus/search?q=${encodeURIComponent(step.input)}`); output = await r.json(); }
+      steps.push({ tool: step.tool, input: step.input, output });
+    }
+    const allText = JSON.stringify(steps);
+    const citations = [...new Set(allText.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
+    const verifications = [];
+    for (const cite of citations) { const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) }); verifications.push({ citation: cite, ...(await r.json()) }); }
+    const { data: run } = await supabase.from('agent_runs').insert([{ agent_slug, user_id: req.user.id, matter_id, goal, plan, steps, result: { steps, verifications }, status: 'completed', completed_at: new Date().toISOString() }]).select().single();
+    res.json({ status: 'success', run_id: run.id, plan, steps, verifications });
+  } catch (e) { res.status(500).json({ error: 'agent run failed', details: e.message }); }
+});
+app.get('/api/agents/runs/:matter_id', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('agent_runs').select('*').eq('matter_id', req.params.matter_id).order('created_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', runs: data || [] }); } catch (e) { res.status(500).json({ error: 'agent runs failed', details: e.message }); }
+});
+
+// ===== 18. USERS / TRIAL =====
+app.post('/api/users/signup', async (req, res) => {
+  try {
+    const { email, password, name, profession } = req.body;
+    if (!email || !password) return res.status(400).json({ error: 'email and password required' });
+    const { data: authData, error: authError } = await supabase.auth.signUp({ email, password });
+    if (authError) throw authError;
+    const { data: userData, error: userError } = await supabase.from('users').insert([{ email, name, profession: profession || 'lawyer', plan: 'trial', trial_expires_at: new Date(Date.now() + 14 * 86400000).toISOString() }]).select().single();
+    if (userError) throw userError;
+    res.json({ status: 'success', user: userData, session: authData.session });
+  } catch (e) { res.status(500).json({ error: 'signup failed', details: e.message }); }
+});
+app.get('/api/users/me', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('users').select('*').eq('email', req.user.email).maybeSingle(); if (error) throw error; res.json({ status: 'success', user: data, auth_email: req.user.email }); } catch (e) { res.status(500).json({ error: 'me failed', details: e.message }); }
+});
+app.post('/api/users/audits', requireAuth, async (req, res) => {
+  try { const { citation, record_id, status, result_json } = req.body; const { data, error } = await supabase.from('user_audits').insert([{ user_id: req.user.id, citation, record_id, status, result_json }]).select().single(); if (error) throw error; res.json({ status: 'success', audit: data }); } catch (e) { res.status(500).json({ error: 'audit save failed', details: e.message }); }
+});
+app.get('/api/users/audits', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('user_audits').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', audits: data || [] }); } catch (e) { res.status(500).json({ error: 'audits failed', details: e.message }); }
+});
+app.post('/api/users/upgrade', requireAuth, async (req, res) => {
+  try { const { plan } = req.body; const { data, error } = await supabase.from('users').update({ plan }).eq('email', req.user.email).select().single(); if (error) throw error; res.json({ status: 'success', user: data, note: 'Payment portal coming soon. Contact support@onusprobandi.guru to complete upgrade.' }); } catch (e) { res.status(500).json({ error: 'upgrade failed', details: e.message }); }
+});
+app.get('/api/fluency/level', requireAuth, async (req, res) => {
+  try {
+    const { count } = await supabase.from('user_audits').select('*', { count: 'exact', head: true }).eq('user_id', req.user.id);
+    const level = count > 20 ? 5 : count > 10 ? 4 : count > 5 ? 3 : count > 1 ? 2 : 1;
+    res.json({ status: 'success', level, audits: count, framework: ['Curious', 'Aware', 'Integrated', 'Strategic', 'Verified'] });
+  } catch (e) { res.status(500).json({ error: 'fluency failed', details: e.message }); }
+});
+
+// ===== 19. PROFESSIONS =====
+app.get('/api/professions', async (req, res) => {
+  try { const { data, error } = await supabase.from('professions').select('*').order('name'); if (error) throw error; res.json({ status: 'success', professions: data || [] }); } catch (e) { res.status(500).json({ error: 'professions failed', details: e.message }); }
+});
+app.get('/api/professions/:slug', async (req, res) => {
+  try {
+    const { data: profession, error } = await supabase.from('professions').select('*').eq('slug', req.params.slug).maybeSingle();
+    if (error) throw error;
+    if (!profession) return res.status(404).json({ error: 'Profession not found' });
+    const { data: tools } = await supabase.from('profession_tools').select('*').eq('profession_slug', req.params.slug).eq('is_active', true);
+    res.json({ status: 'success', profession, tools: tools || [] });
+  } catch (e) { res.status(500).json({ error: 'profession failed', details: e.message }); }
+});
+app.post('/api/users/profession', requireAuth, async (req, res) => {
+  try { const { profession_slug } = req.body; const { data, error } = await supabase.from('users').update({ profession_slug }).eq('email', req.user.email).select().single(); if (error) throw error; res.json({ status: 'success', user: data }); } catch (e) { res.status(500).json({ error: 'profession set failed', details: e.message }); }
+});
+
+// ===== 20. LUDUS =====
+app.post('/api/ludus/simulations', requireAuth, async (req, res) => {
+  try { const { title, profession, scenario_text, expected_authorities, expected_errors_to_avoid } = req.body; const { data, error } = await supabase.from('ludus_simulations').insert([{ title, profession: profession || 'legal', scenario_text, expected_authorities, expected_errors_to_avoid }]).select().single(); if (error) throw error; res.json({ status: 'success', simulation: data }); } catch (e) { res.status(500).json({ error: 'ludus save failed', details: e.message }); }
+});
+app.get('/api/ludus/simulations', async (req, res) => {
+  try { const { data, error } = await supabase.from('ludus_simulations').select('*').order('created_at', { ascending: false }).limit(50); if (error) throw error; res.json({ status: 'success', simulations: data || [] }); } catch (e) { res.status(500).json({ error: 'ludus list failed', details: e.message }); }
+});
+app.post('/api/ludus/run', requireAuth, async (req, res) => {
+  try { const { scenario_text, user_answer } = req.body; const result = await callDeepSeek(`You are a South African legal simulator. Evaluate the user's answer against the correct authorities and errors to avoid. Score 1-10 and explain.`, `SCENARIO: ${scenario_text}\nUSER ANSWER: ${user_answer}`); res.json({ status: 'success', result }); } catch (e) { res.status(500).json({ error: 'ludus run failed', details: e.message }); }
+});
+
+// ===== 21. CREDITREHAB =====
+app.post('/api/creditrehab/disputes', requireAuth, async (req, res) => {
+  try { const { account_name, dispute_type, letter_body } = req.body; const { data, error } = await supabase.from('creditrehab_disputes').insert([{ user_id: req.user.id, account_name, dispute_type, letter_body }]).select().single(); if (error) throw error; res.json({ status: 'success', dispute: data }); } catch (e) { res.status(500).json({ error: 'creditrehab save failed', details: e.message }); }
+});
+app.get('/api/creditrehab/disputes', requireAuth, async (req, res) => {
+  try { const { data, error } = await supabase.from('creditrehab_disputes').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', disputes: data || [] }); } catch (e) { res.status(500).json({ error: 'creditrehab list failed', details: e.message }); }
+});
+app.post('/api/creditrehab/generate-letter', requireAuth, async (req, res) => {
+  try { const { account_name, dispute_type, facts } = req.body; const letter = await callDeepSeek(`You are a South African consumer law drafter. Draft a formal dispute letter to a credit bureau / creditor under the National Credit Act and POPIA. Include the account, the dispute type, the legal basis, and the relief.`, `ACCOUNT: ${account_name}\nDISPUTE TYPE: ${dispute_type}\nFACTS: ${facts || ''}`); res.json({ status: 'success', letter }); } catch (e) { res.status(500).json({ error: 'creditrehab letter failed', details: e.message }); }
+});
+
+// ===== 22. ADMIN =====
+app.get('/api/admin/users', requireAdmin, async (req, res) => {
+  try { const { data, error } = await supabase.from('users').select('*').order('created_at', { ascending: false }).limit(200); if (error) throw error; res.json({ status: 'success', users: data || [] }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/admin/users/:id/plan', requireAdmin, async (req, res) => {
+  try { const { plan } = req.body; const { data, error } = await supabase.from('users').update({ plan }).eq('id', req.params.id).select().single(); if (error) throw error; res.json({ status: 'success', user: data }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.get('/api/admin/dev-records', requireAdmin, async (req, res) => {
+  try { const { data, error } = await supabase.from('dev_records').select('*').order('created_at', { ascending: false }).limit(200); if (error) throw error; res.json({ status: 'success', records: data || [] }); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ===== 23. HEALTH & BOOT =====
 app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'onus-probandi-backend',
-    version: '1.3.0',
+    version: '1.5.0',
+    products: ['onus_probandi', 'ludus', 'creditrehab'],
     routes: [
-      '/api/onus/audit',
-      '/api/onus/multi-cojudge',
-      '/api/onus/library',
-      '/api/onus/library-sync',
-      '/api/onus/library-sync-batch',
-      '/api/onus/library-reindex',
-      '/api/onus/judgment-body',
-      '/api/admin/bulk-cases',
-      '/api/admin/bulk-brain',
-      '/api/admin/upload-brain',
-      '/api/onus/upload-brain',
-      '/api/onus/multi-draft',
-      '/api/onus/redraft',
-      '/api/onus/draft',
-      '/api/onus/research',
-      '/api/judges/draft-judgment'
+      '/api/onus/audit', '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
+      '/api/onus/judgment-body', '/api/onus/multi-cojudge', '/api/onus/multi-draft', '/api/onus/redraft', '/api/onus/draft', '/api/onus/research',
+      '/api/onus/upload-brain', '/api/onus/templates', '/api/onus/voice-draft', '/api/onus/voice-transcribe', '/api/onus/verify-draft',
+      '/api/judges/draft-judgment',
+      '/api/admin/bulk-cases', '/api/admin/bulk-brain', '/api/admin/upload-brain', '/api/admin/deviation',
+      '/api/admin/users', '/api/admin/users/:id/plan', '/api/admin/dev-records',
+      '/api/matters', '/api/matters/:id/documents', '/api/matters/:id/review',
+      '/api/advocate/briefs', '/api/advocate/opposition-risk',
+      '/api/court/events', '/api/court/events/:matter_id', '/api/court/judges-errors',
+      '/api/appeal/tracks', '/api/appeal/leave-to-appeal',
+      '/api/deviation/search', '/api/deviation/:citation',
+      '/api/inbox/messages',
+      '/api/users/signup', '/api/users/me', '/api/users/audits', '/api/users/upgrade', '/api/users/profession', '/api/fluency/level',
+      '/api/memory', '/api/rsi/proposals',
+      '/api/agents', '/api/agents/run', '/api/agents/runs/:matter_id',
+      '/api/professions', '/api/professions/:slug',
+      '/api/ludus/simulations', '/api/ludus/run',
+      '/api/creditrehab/disputes', '/api/creditrehab/generate-letter'
     ]
   });
 });
 
-// ===== 7. START =====
 app.listen(port, async () => {
-  console.log(`Server v1.3.0 running on port ${port}`);
+  console.log(`Server v1.5.0 running on port ${port}`);
   try { await ensureTables(); await seedWessels(); } catch (e) { console.error('Boot warning:', e.message); }
 });
