@@ -186,6 +186,7 @@ const runTestChecks = (paragraphs) => {
 const WESSELS_RECORD_ID = 'cdrdn0v4daed5fk';
 const WESSELS_CASE_NUMBER = '2024/030523';
 const WESSELS_CITATION = '[2024] ZAGPPHC 390';
+const WESSELS_COURT = 'Gauteng Division, Pretoria';
 const WESSELS_BODY = `REPUBLIC OF SOUTH AFRICA
 IN THE HIGH COURT OF SOUTH AFRICA
 GAUTENG DIVISION, PRETORIA
@@ -278,7 +279,7 @@ async function seedWessels() {
     const { data: existing } = await supabase.from('judgment_bodies').select('record_id').eq('record_id', WESSELS_RECORD_ID).maybeSingle();
     if (!existing) {
       const clean = cleanText(WESSELS_BODY);
-      await supabase.from('judgment_bodies').insert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: 'Gauteng Division, Pretoria', judgment_date: '2024-04-22', body_text: clean, body_sha256: sha256(clean) }]);
+      await supabase.from('judgment_bodies').insert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: WESSELS_COURT, judgment_date: '2024-04-22', body_text: clean, body_sha256: sha256(clean) }]);
       console.log('Seeded Wessels judgment body.');
     }
   } catch (e) { console.error('Seed warning:', e.message); }
@@ -473,13 +474,13 @@ app.post('/api/onus/audit', async (req, res) => {
         const { data: matched } = await supabase.rpc('match_judgments', { query_embedding: emb.data[0].embedding, match_threshold: 0.35, match_count: 1 });
         if (matched?.length) {
           const m = matched[0];
-          auditResult = { status: 'VERIFIED', parsed_data: { case_name: m.case_name, citation: m.citation || citationText }, flags: [], authority_level: m.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched against Master Brain (real record).', internal_library: { queried: true, matches: matched.length, matched_by: 'embedding_similarity', record_id: m.id, date_added: m.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
+          auditResult = { status: 'VERIFIED', parsed_data: { case_name: m.case_name, citation: m.citation || citationText, court: m.court || detectCourt(m.citation || citationText) }, flags: [], authority_level: m.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched against Master Brain (real record).', internal_library: { queried: true, matches: matched.length, matched_by: 'embedding_similarity', record_id: m.id, date_added: m.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
         }
       } catch (e) {}
     }
     // ===== FIXED: exact match on Wessels case number (was includes() — substring bug) =====
     if (!auditResult && citationText.trim() === WESSELS_CASE_NUMBER) {
-      auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
+      auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
     }
     // ===== END FIXED =====
     if (!auditResult) {
@@ -499,7 +500,7 @@ app.post('/api/onus/audit', async (req, res) => {
       }
     } catch (e) {}
     try { auditResult = await addJudgesGate(auditResult, citationText); } catch (je) { auditResult.judges = JUDGE_MANDATES.map(j => ({ judge_id: j.id, mandate: j.mandate, verdict: 'OVERTURN', reason: `Judge gate error: ${je.message}`, anchor: '' })); auditResult.pre_print_status = 'LOCKED'; auditResult.certificate = 'WITHHELD'; }
-    if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' }; else auditResult.lpc_compliance = { certificate_id: null, status: 'REQUIRES_MANUAL_REVIEW' };
+    if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') auditResult.lpc_compliance = { certificate_id: `LPC-2026-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' }; else auditResult.lpc_compliance = { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' };
     res.json({ success: true, ...auditResult });
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
@@ -583,6 +584,7 @@ module.exports = {
   WESSELS_RECORD_ID,
   WESSELS_CASE_NUMBER,
   WESSELS_CITATION,
+  WESSELS_COURT,
   WESSELS_BODY,
   cleanText,
   sha256,
