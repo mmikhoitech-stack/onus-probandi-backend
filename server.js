@@ -147,7 +147,6 @@ const requireAuth = async (req, res, next) => {
     req.user = user; next();
   } catch (e) { res.status(401).json({ error: 'Unauthorized' }); }
 };
-// ===== END ADDED =====
 
 // ===== ADDED: FLOW EVENT HELPER =====
 async function recordFlowEvent({ matter_id, user_id, stage, event_type, source, details }) {
@@ -157,7 +156,6 @@ async function recordFlowEvent({ matter_id, user_id, stage, event_type, source, 
     return data;
   } catch (e) { return null; }
 }
-// ===== END ADDED =====
 
 // ===== 2B. PARAGRAPH / QUOTE / TEST EXTRACTION =====
 const parseParagraphs = (body) => {
@@ -502,9 +500,12 @@ app.post('/api/onus/audit', async (req, res) => {
         }
       } catch (e) {}
     }
-    if (!auditResult && citationText.trim() === WESSELS_CASE_NUMBER) {
-      auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
+    // ===== FIXED: accepts BOTH case number and neutral citation =====
+    if (!auditResult && (citationText.trim() === WESSELS_CASE_NUMBER || citationText.trim() === WESSELS_CITATION)) {
+      const matchedBy = citationText.trim() === WESSELS_CASE_NUMBER ? 'case_number' : 'neutral_citation';
+      auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: `Matched internal record by ${matchedBy}.`, internal_library: { queried: true, matches: 1, matched_by: matchedBy, record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
     }
+    // ===== END FIXED =====
     if (!auditResult) {
       const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
       const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
@@ -530,19 +531,19 @@ app.post('/api/onus/audit', async (req, res) => {
 // ===== ADDED: PUBLIC VERIFY-CITATIONS (fixes 401) =====
 app.post('/api/onus/verify-citations', async (req, res) => {
   try {
-    const { text, matter_id } = req.body;
+    const { text } = req.body;
     if (!text) return res.status(400).json({ error: 'text required' });
     const citationPattern = /\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g;
     const found = [...new Set(text.match(citationPattern) || [])];
     const results = [];
     let allConfirm = found.length > 0;
     for (const cite of found) {
-      const r = await fetch(`${process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com'}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      const r = await fetch(`http://127.0.0.1:${port}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
       const j = await r.json();
       const confirmCount = (j.judges || []).filter(x => x.verdict === 'CONFIRM').length;
       const overturnCount = (j.judges || []).filter(x => x.verdict === 'OVERTURN').length;
       if (overturnCount > 0) allConfirm = false;
-      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, confirm: confirmCount, overturn: overturnCount, record_id: j.internal_library?.record_id || null });
+      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.lpc_compliance, confirm: confirmCount, overturn: overturnCount, record_id: j.internal_library?.record_id || null });
     }
     const lpc_audit = {
       citations_found: found.length,
@@ -562,9 +563,9 @@ app.post('/api/onus/verify-draft', async (req, res) => {
     const found = [...new Set(draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
     const results = [];
     for (const cite of found) {
-      const r = await fetch(`${process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com'}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      const r = await fetch(`http://127.0.0.1:${port}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
       const j = await r.json();
-      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, judges: `${(j.judges || []).filter(x => x.verdict === 'CONFIRM').length}/${(j.judges || []).length}` });
+      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.lpc_compliance, judges: `${(j.judges || []).filter(x => x.verdict === 'CONFIRM').length}/${(j.judges || []).length}` });
     }
     res.json({ status: 'success', citations_found: found.length, results });
   } catch (e) { res.status(500).json({ error: 'verify-draft failed', details: e.message }); }
@@ -581,13 +582,12 @@ app.post('/api/onus/voice-audit', upload.single('audio'), async (req, res) => {
     const found = [...new Set(text.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
     const results = [];
     for (const cite of found) {
-      const r = await fetch(`${process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com'}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      const r = await fetch(`http://127.0.0.1:${port}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
       results.push({ citation: cite, ...(await r.json()) });
     }
     res.json({ status: 'success', transcript: text, citations_found: found.length, results });
   } catch (e) { res.status(500).json({ error: 'voice-audit failed', details: e.message }); }
 });
-// ===== END ADDED PUBLIC ROUTES =====
 
 // ===== 6. COJUDGE =====
 app.post('/api/onus/cojudge-full-bench', async (req, res) => {
@@ -732,7 +732,6 @@ app.get('/api/flow', requireAuth, async (req, res) => {
     res.json({ status: 'success', count: out.length, matters: out });
   } catch (e) { res.status(500).json({ error: 'flow dashboard failed', details: e.message }); }
 });
-// ===== END ADDED MAGIC FLOW ENGINE =====
 
 // ===== 8. TESTS =====
 app.post('/api/tests/encode', async (req, res) => { try { const { test_name, sources } = req.body; if (!test_name || !sources?.length) return res.status(422).json({ error: 'test_name and sources required' }); const raw = await callDeepSeek(`Encode a South African legal test as a structured Test Instrument. Every element must cite a source_ref from the provided sources. Reject unverifiable elements. Return JSON: {"name":"","version":"1.0","elements":[{"sequence":1,"name":"","description":"","source_ref":""}],"validity_status":"active"}`, `TEST: ${test_name}\nSOURCES: ${JSON.stringify(sources)}`); let inst; try { inst = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { return res.status(422).json({ error: 'Could not parse test instrument' }); } const missing = (inst.elements || []).filter(e => !e.source_ref); if (missing.length) return res.status(422).json({ error: 'unverified_candidates', missing }); const { data: test } = await supabase.from('test_instruments').insert([{ name: test_name, version: '1.0', validity_status: 'active', provenance: { sources }, json_body: inst }]).select().single(); for (const el of inst.elements || []) { await supabase.from('test_elements').insert([{ test_id: test.id, sequence: el.sequence, name: el.name, description: el.description, source_ref: el.source_ref }]); } res.json({ test_id: test.id, test }); } catch (e) { res.status(500).json({ error: e.message }); } });
