@@ -82,6 +82,7 @@ async function ensureTables() {
     `create table if not exists ludus_simulations (id uuid primary key default gen_random_uuid(), title text, profession text default 'legal', scenario_text text, expected_authorities text[], expected_errors_to_avoid text[], created_at timestamptz default now());`,
     `create table if not exists creditrehab_disputes (id uuid primary key default gen_random_uuid(), user_id uuid, account_name text, dispute_type text, letter_body text, status text default 'open', escalated_matter_id uuid, created_at timestamptz default now());`,
     `create table if not exists judgment_bodies (id uuid primary key default gen_random_uuid(), record_id text unique, case_number text, citation text, court text, judgment_date date, body_text text, body_sha256 text, updated_at timestamptz default now());`,
+    `create table if not exists case_flow_events (id uuid primary key default gen_random_uuid(), matter_id uuid, user_id uuid, stage text, event_type text, source text, details jsonb, created_at timestamptz default now());`,
     `alter table if exists judicial_error add column if not exists test_applied text;`,
     `alter table if exists judgments add column if not exists authority_level text default 'UNCLASSIFIED';`,
     `alter table if exists judgments add column if not exists source_type text;`
@@ -134,6 +135,29 @@ const parseCsvToRows = (text) => {
 };
 const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+
+// ===== ADDED: AUTH HELPER =====
+const requireAuth = async (req, res, next) => {
+  try {
+    const auth = req.headers.authorization || '';
+    const token = auth.replace('Bearer ', '').trim();
+    if (!token) return res.status(401).json({ error: 'Unauthorized' });
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    if (error || !user) return res.status(401).json({ error: 'Unauthorized' });
+    req.user = user; next();
+  } catch (e) { res.status(401).json({ error: 'Unauthorized' }); }
+};
+// ===== END ADDED =====
+
+// ===== ADDED: FLOW EVENT HELPER =====
+async function recordFlowEvent({ matter_id, user_id, stage, event_type, source, details }) {
+  try {
+    if (!supabase) return null;
+    const { data } = await supabase.from('case_flow_events').insert([{ matter_id, user_id, stage, event_type, source: source || 'app', details: details || {} }]).select().single();
+    return data;
+  } catch (e) { return null; }
+}
+// ===== END ADDED =====
 
 // ===== 2B. PARAGRAPH / QUOTE / TEST EXTRACTION =====
 const parseParagraphs = (body) => {
@@ -478,11 +502,9 @@ app.post('/api/onus/audit', async (req, res) => {
         }
       } catch (e) {}
     }
-    // ===== FIXED: exact match on Wessels case number (was includes() — substring bug) =====
     if (!auditResult && citationText.trim() === WESSELS_CASE_NUMBER) {
       auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
     }
-    // ===== END FIXED =====
     if (!auditResult) {
       const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
       const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
@@ -504,6 +526,68 @@ app.post('/api/onus/audit', async (req, res) => {
     res.json({ success: true, ...auditResult });
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
+
+// ===== ADDED: PUBLIC VERIFY-CITATIONS (fixes 401) =====
+app.post('/api/onus/verify-citations', async (req, res) => {
+  try {
+    const { text, matter_id } = req.body;
+    if (!text) return res.status(400).json({ error: 'text required' });
+    const citationPattern = /\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g;
+    const found = [...new Set(text.match(citationPattern) || [])];
+    const results = [];
+    let allConfirm = found.length > 0;
+    for (const cite of found) {
+      const r = await fetch(`${process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com'}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      const j = await r.json();
+      const confirmCount = (j.judges || []).filter(x => x.verdict === 'CONFIRM').length;
+      const overturnCount = (j.judges || []).filter(x => x.verdict === 'OVERTURN').length;
+      if (overturnCount > 0) allConfirm = false;
+      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, confirm: confirmCount, overturn: overturnCount, record_id: j.internal_library?.record_id || null });
+    }
+    const lpc_audit = {
+      citations_found: found.length,
+      all_confirmed: allConfirm,
+      certificate: allConfirm ? 'ISSUED' : 'WITHHELD',
+      verity_certificate: allConfirm ? { certificate_id: `VERITY-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' } : { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' }
+    };
+    res.json({ status: 'success', protocol: 'verify_citations_lpc_audit', lpc_audit, results });
+  } catch (e) { res.status(500).json({ error: 'verify citations failed', details: e.message }); }
+});
+
+// ===== ADDED: PUBLIC VERIFY-DRAFT =====
+app.post('/api/onus/verify-draft', async (req, res) => {
+  try {
+    const { draft } = req.body;
+    if (!draft) return res.status(400).json({ error: 'draft required' });
+    const found = [...new Set(draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
+    const results = [];
+    for (const cite of found) {
+      const r = await fetch(`${process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com'}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      const j = await r.json();
+      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, judges: `${(j.judges || []).filter(x => x.verdict === 'CONFIRM').length}/${(j.judges || []).length}` });
+    }
+    res.json({ status: 'success', citations_found: found.length, results });
+  } catch (e) { res.status(500).json({ error: 'verify-draft failed', details: e.message }); }
+});
+
+// ===== ADDED: PUBLIC VOICE-AUDIT =====
+app.post('/api/onus/voice-audit', upload.single('audio'), async (req, res) => {
+  try {
+    let text = req.body?.transcript || '';
+    if (!text && req.file && openai) {
+      const t = await openai.audio.transcriptions.create({ file: req.file.buffer, model: 'whisper-1' });
+      text = t.text;
+    }
+    const found = [...new Set(text.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
+    const results = [];
+    for (const cite of found) {
+      const r = await fetch(`${process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com'}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
+      results.push({ citation: cite, ...(await r.json()) });
+    }
+    res.json({ status: 'success', transcript: text, citations_found: found.length, results });
+  } catch (e) { res.status(500).json({ error: 'voice-audit failed', details: e.message }); }
+});
+// ===== END ADDED PUBLIC ROUTES =====
 
 // ===== 6. COJUDGE =====
 app.post('/api/onus/cojudge-full-bench', async (req, res) => {
@@ -529,6 +613,126 @@ app.post('/api/matters', async (req, res) => { try { const { user_id, title, cli
 app.post('/api/matters/:id/documents', upload.single('document'), async (req, res) => { try { const { id } = req.params; if (!req.file) return res.status(400).json({ error: 'No file' }); const text = await extractTextFromFile(req.file); const { data, error } = await supabase.from('matter_documents').insert([{ matter_id: id, file_name: req.file.originalname, document_type: req.file.mimetype, extracted_text: text.substring(0, 100000) }]).select().single(); if (error) throw error; await supabase.from('matter_audit_log').insert([{ matter_id: id, action: 'document_upload', details: { file_name: req.file.originalname, document_id: data.id } }]); res.json({ document: data }); } catch (e) { res.status(500).json({ error: e.message }); } });
 app.post('/api/matters/:id/drafts', async (req, res) => { try { const { id } = req.params; const { title, content, instruction_used } = req.body; const { data, error } = await supabase.from('matter_drafts').insert([{ matter_id: id, title, content, instruction_used }]).select().single(); if (error) throw error; await supabase.from('matter_audit_log').insert([{ matter_id: id, action: 'draft_saved', details: { draft_id: data.id, title } }]); res.json({ draft: data }); } catch (e) { res.status(500).json({ error: e.message }); } });
 app.get('/api/matters/:id', async (req, res) => { try { const { id } = req.params; const { data: matter } = await supabase.from('matters').select('*').eq('id', id).single(); const { data: docs } = await supabase.from('matter_documents').select('*').eq('matter_id', id).order('uploaded_at', { ascending: false }); const { data: drafts } = await supabase.from('matter_drafts').select('*').eq('matter_id', id).order('updated_at', { ascending: false }); const { data: audit } = await supabase.from('matter_audit_log').select('*').eq('matter_id', id).order('created_at', { ascending: false }).limit(100); res.json({ matter, documents: docs || [], drafts: drafts || [], audit: audit || [] }); } catch (e) { res.status(500).json({ error: e.message }); } });
+
+// ===== ADDED: MAGIC FLOW ENGINE =====
+const FLOW_STAGES = [
+  { key: 'intake',        label: 'Intake',              order: 1,  sla_hours: 24,  owner: 'lawyer',      gate: 'matter_created' },
+  { key: 'conflict',      label: 'Conflict Check',      order: 2,  sla_hours: 24,  owner: 'lawyer',      gate: 'conflict_cleared' },
+  { key: 'drafting',      label: 'Drafting',            order: 3,  sla_hours: 72,  owner: 'lawyer',      gate: 'draft_sa_document' },
+  { key: 'verification',  label: 'Verification',        order: 4,  sla_hours: 24,  owner: 'verifier',    gate: 'citations_verified' },
+  { key: 'review',        label: 'CoJudge Review',      order: 5,  sla_hours: 48,  owner: 'advocate',    gate: 'cojudge_full_bench' },
+  { key: 'opposition',    label: 'Opposed Counsel',     order: 6,  sla_hours: 24,  owner: 'advocate',    gate: 'opposition_risk_run' },
+  { key: 'signature',     label: 'Signature & Commission', order: 7, sla_hours: 24, owner: 'lawyer',     gate: 'founding_affidavit_commissioned' },
+  { key: 'filing',        label: 'Filing & Service',    order: 8,  sla_hours: 48,  owner: 'paralegal',   gate: 'filed_served' },
+  { key: 'court',         label: 'Court Enrolment',     order: 9,  sla_hours: 120, owner: 'lawyer',      gate: 'bundle_generated' },
+  { key: 'judgment',      label: 'Judgment Reserved',   order: 10, sla_hours: 240, owner: 'judge',       gate: 'judgment_reserved' },
+  { key: 'appeal',        label: 'Appeal',              order: 11, sla_hours: 240, owner: 'advocate',    gate: 'appeal_grounds' },
+  { key: 'closed',        label: 'Closed',              order: 12, sla_hours: 0,   owner: 'lawyer',      gate: 'matter_closed' }
+];
+const STAGE_BY_KEY = Object.fromEntries(FLOW_STAGES.map(s => [s.key, s]));
+const GATE_TO_STAGE = Object.fromEntries(FLOW_STAGES.map(s => [s.gate, s.key]));
+const EVENT_TO_STAGE = {
+  draft_sa_document: 'drafting', speak_to_draft: 'drafting', voice_draft: 'drafting',
+  verify_citations: 'verification', verify_draft: 'verification', voice_audit: 'verification',
+  harvey_protocol: 'review', cojudge_full_bench: 'review', redline: 'review',
+  opposition_risk: 'opposition', advocate_brief: 'opposition',
+  matter_document_uploaded: 'intake', bundle_generated: 'court',
+  appeal_grounds: 'appeal', concourt_certificate: 'appeal', matter_closed: 'closed'
+};
+function nextStage(currentKey) {
+  const cur = STAGE_BY_KEY[currentKey];
+  if (!cur) return FLOW_STAGES[0];
+  return FLOW_STAGES.find(s => s.order === cur.order + 1) || null;
+}
+function deriveFlowState(events) {
+  const list = [...(events || [])].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  let stage = 'intake'; let lastEvent = null; let gateSatisfied = false;
+  for (const ev of list) {
+    lastEvent = ev;
+    const mapped = EVENT_TO_STAGE[ev.event_type] || ev.stage;
+    if (mapped && STAGE_BY_KEY[mapped]) {
+      if (STAGE_BY_KEY[mapped].order >= STAGE_BY_KEY[stage].order) {
+        stage = mapped;
+        gateSatisfied = (ev.details && ev.details.passed === true) || ev.event_type === STAGE_BY_KEY[mapped].gate;
+      }
+    }
+  }
+  const cur = STAGE_BY_KEY[stage]; const nxt = nextStage(stage);
+  const now = Date.now();
+  const lastAt = lastEvent ? new Date(lastEvent.created_at).getTime() : now;
+  const elapsedHours = (now - lastAt) / 3600000;
+  const overdue = cur.sla_hours > 0 && elapsedHours > cur.sla_hours;
+  return {
+    current_stage: stage, current_label: cur.label, stage_order: cur.order, owner: cur.owner,
+    gate: cur.gate, gate_satisfied: gateSatisfied,
+    last_event: lastEvent ? { event_type: lastEvent.event_type, stage: lastEvent.stage, created_at: lastEvent.created_at } : null,
+    elapsed_hours_since_last: Math.round(elapsedHours * 10) / 10,
+    sla_hours: cur.sla_hours, overdue,
+    next_stage: nxt ? { key: nxt.key, label: nxt.label, gate: nxt.gate, owner: nxt.owner } : null,
+    next_action: nxt ? `Complete "${nxt.gate}" to advance to ${nxt.label}` : 'Matter closed',
+    total_events: list.length
+  };
+}
+app.get('/api/flow/:matter_id', requireAuth, async (req, res) => {
+  try {
+    const matter_id = req.params.matter_id;
+    const { data: matter } = await supabase.from('matters').select('*').eq('id', matter_id).eq('user_id', req.user.id).maybeSingle();
+    if (!matter) return res.status(404).json({ error: 'Matter not found' });
+    const { data: events, error } = await supabase.from('case_flow_events').select('*').eq('matter_id', matter_id).order('created_at', { ascending: true });
+    if (error) throw error;
+    res.json({ status: 'success', matter, flow: deriveFlowState(events || []), stages: FLOW_STAGES, events: events || [] });
+  } catch (e) { res.status(500).json({ error: 'flow failed', details: e.message }); }
+});
+app.get('/api/flow/:matter_id/timeline', requireAuth, async (req, res) => {
+  try {
+    const matter_id = req.params.matter_id;
+    const { data: matter } = await supabase.from('matters').select('id').eq('id', matter_id).eq('user_id', req.user.id).maybeSingle();
+    if (!matter) return res.status(404).json({ error: 'Matter not found' });
+    const { data: events, error } = await supabase.from('case_flow_events').select('*').eq('matter_id', matter_id).order('created_at', { ascending: true });
+    if (error) throw error;
+    const timeline = (events || []).map(ev => {
+      const st = STAGE_BY_KEY[ev.stage] || STAGE_BY_KEY[EVENT_TO_STAGE[ev.event_type]] || null;
+      return { id: ev.id, at: ev.created_at, stage: ev.stage, stage_label: st ? st.label : ev.stage, event_type: ev.event_type, source: ev.source, summary: (ev.details && (ev.details.summary || ev.details.template || ev.details.certificate || ev.details.event_type)) || ev.event_type, details: ev.details || {} };
+    });
+    res.json({ status: 'success', matter_id, count: timeline.length, timeline });
+  } catch (e) { res.status(500).json({ error: 'timeline failed', details: e.message }); }
+});
+app.post('/api/flow/event', requireAuth, async (req, res) => {
+  try {
+    const { matter_id, stage, event_type, details, advance_gate } = req.body || {};
+    if (!matter_id || !event_type) return res.status(400).json({ error: 'matter_id and event_type required' });
+    const { data: matter } = await supabase.from('matters').select('id').eq('id', matter_id).eq('user_id', req.user.id).maybeSingle();
+    if (!matter) return res.status(404).json({ error: 'Matter not found' });
+    const mappedStage = stage || EVENT_TO_STAGE[event_type] || GATE_TO_STAGE[advance_gate] || 'intake';
+    const ev = await recordFlowEvent({ matter_id, user_id: req.user.id, stage: mappedStage, event_type, source: 'app', details: { ...(details || {}), advance_gate: advance_gate || null, passed: !!advance_gate || (details && details.passed === true) } });
+    const { data: allEvents } = await supabase.from('case_flow_events').select('*').eq('matter_id', matter_id).order('created_at', { ascending: true });
+    res.json({ status: 'success', event: ev, flow: deriveFlowState(allEvents || []) });
+  } catch (e) { res.status(500).json({ error: 'flow event failed', details: e.message }); }
+});
+app.post('/api/flow/start', requireAuth, async (req, res) => {
+  try {
+    const { title, client_name, case_reference, court_level, court_division, judgment_reserved_date } = req.body || {};
+    if (!title) return res.status(400).json({ error: 'title required' });
+    const { data: matter, error } = await supabase.from('matters').insert([{ user_id: req.user.id, title, client_name, case_reference, court_level, court_division, judgment_reserved_date }]).select().single();
+    if (error) throw error;
+    const ev = await recordFlowEvent({ matter_id: matter.id, user_id: req.user.id, stage: 'intake', event_type: 'matter_created', source: 'app', details: { title, client_name: client_name || null } });
+    res.json({ status: 'success', matter, event: ev, flow: deriveFlowState([ev]) });
+  } catch (e) { res.status(500).json({ error: 'flow start failed', details: e.message }); }
+});
+app.get('/api/flow', requireAuth, async (req, res) => {
+  try {
+    const { data: matters, error } = await supabase.from('matters').select('*').eq('user_id', req.user.id).order('created_at', { ascending: false });
+    if (error) throw error;
+    const out = [];
+    for (const m of matters || []) {
+      const { data: events } = await supabase.from('case_flow_events').select('*').eq('matter_id', m.id).order('created_at', { ascending: true });
+      out.push({ matter: m, flow: deriveFlowState(events || []) });
+    }
+    out.sort((a, b) => (b.flow.overdue ? 1 : 0) - (a.flow.overdue ? 1 : 0));
+    res.json({ status: 'success', count: out.length, matters: out });
+  } catch (e) { res.status(500).json({ error: 'flow dashboard failed', details: e.message }); }
+});
+// ===== END ADDED MAGIC FLOW ENGINE =====
 
 // ===== 8. TESTS =====
 app.post('/api/tests/encode', async (req, res) => { try { const { test_name, sources } = req.body; if (!test_name || !sources?.length) return res.status(422).json({ error: 'test_name and sources required' }); const raw = await callDeepSeek(`Encode a South African legal test as a structured Test Instrument. Every element must cite a source_ref from the provided sources. Reject unverifiable elements. Return JSON: {"name":"","version":"1.0","elements":[{"sequence":1,"name":"","description":"","source_ref":""}],"validity_status":"active"}`, `TEST: ${test_name}\nSOURCES: ${JSON.stringify(sources)}`); let inst; try { inst = JSON.parse(raw.replace(/```json/g, '').replace(/```/g, '').trim()); } catch { return res.status(422).json({ error: 'Could not parse test instrument' }); } const missing = (inst.elements || []).filter(e => !e.source_ref); if (missing.length) return res.status(422).json({ error: 'unverified_candidates', missing }); const { data: test } = await supabase.from('test_instruments').insert([{ name: test_name, version: '1.0', validity_status: 'active', provenance: { sources }, json_body: inst }]).select().single(); for (const el of inst.elements || []) { await supabase.from('test_elements').insert([{ test_id: test.id, sequence: el.sequence, name: el.name, description: el.description, source_ref: el.source_ref }]); } res.json({ test_id: test.id, test }); } catch (e) { res.status(500).json({ error: e.message }); } });
@@ -557,16 +761,21 @@ app.post('/api/word/verify', async (req, res) => { try { const { citation, matte
 app.post('/api/voice-to-pdf', upload.single('audio'), async (req, res) => { try { if (!req.file || !openai) return res.status(400).json({ error: 'Audio missing' }); const stream = Readable.from(req.file.buffer); const t = await openai.audio.transcriptions.create({ file: stream, model: 'whisper-1' }); const doc = new PDFDocument(); res.setHeader('Content-Type', 'application/pdf'); doc.pipe(res); doc.font('Times-Roman').fontSize(18).text('Onus Probandi').moveDown().fontSize(12).text(t.text); doc.end(); } catch (e) { if (!res.headersSent) res.status(500).json({ error: 'audio failed' }); } });
 app.post('/api/send-email', async (req, res) => { try { const to = req.body.to || req.body.recipient; const text = req.body.text || req.body.message; await resend.emails.send({ from: 'Onus <notifications@onusprobandi.guru>', to: [to], subject: 'Message', text }); if (supabase) await supabase.from('secure_emails').insert([{ from_email: 'notifications@onusprobandi.guru', to_email: to, subject: 'Message', body: text, direction: 'outbound' }]); res.json({ status: 'success' }); } catch (e) { res.status(500).json({ error: 'email failed' }); } });
 
-// ===== ADDED: root health route (fixes "Cannot GET /") =====
+// ===== ROOT HEALTH ROUTE =====
 app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'Onus Probandi backend',
     version: '1.0.0',
-    routes: ['/api/onus/audit', '/api/onus/library', '/api/matters', '/api/ludus/simulations', '/api/onus/cojudge-reviews']
+    routes: [
+      '/api/onus/audit', '/api/onus/verify-citations', '/api/onus/verify-draft',
+      '/api/onus/voice-audit', '/api/onus/library', '/api/matters',
+      '/api/ludus/simulations', '/api/onus/cojudge-reviews',
+      '/api/flow', '/api/flow/start', '/api/flow/event',
+      '/api/flow/:matter_id', '/api/flow/:matter_id/timeline'
+    ]
   });
 });
-// ===== END ADDED =====
 
 // ===== EXPORTS =====
 module.exports = {
