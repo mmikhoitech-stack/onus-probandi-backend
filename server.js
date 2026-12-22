@@ -136,7 +136,7 @@ const parseCsvToRows = (text) => {
 const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 
-// ===== ADDED: AUTH HELPER =====
+// ===== AUTH HELPER =====
 const requireAuth = async (req, res, next) => {
   try {
     const auth = req.headers.authorization || '';
@@ -148,7 +148,7 @@ const requireAuth = async (req, res, next) => {
   } catch (e) { res.status(401).json({ error: 'Unauthorized' }); }
 };
 
-// ===== ADDED: FLOW EVENT HELPER =====
+// ===== FLOW EVENT HELPER =====
 async function recordFlowEvent({ matter_id, user_id, stage, event_type, source, details }) {
   try {
     if (!supabase) return null;
@@ -451,16 +451,19 @@ function evaluateJudge(judge, auditResult, citationText) {
   if (id === 5) return flags.find(f => /adverse/i.test(f)) ? overturn('Adverse authority not addressed.', 'flags') : confirm('No unaddressed adverse authority flagged.', 'flags');
   if (id === 6) { const proc = flags.find(f => /procedure|condonation|service|dies|enrol/i.test(f)); return proc ? overturn(`Procedural/condonation issue flagged: ${proc}`, 'flags') : confirm('No procedural or condonation defect flagged.', 'scope'); }
   if (id === 7) { const con = flags.find(f => /constitution|s2|s39|s36|bill of rights/i.test(f)); return con ? overturn(`Constitutional issue flagged: ${con}`, 'flags') : confirm('No constitutional inconsistency flagged.', 'scope'); }
+  // ===== FIXED: Judge 8 — regex check handles the numbered two-line form of ¶68 =====
   if (id === 8) {
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
     if (recordId === WESSELS_RECORD_ID) {
       const p68 = paragraphs.find(p => String(p.paragraph ?? p.number) === '68');
       const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
-      const required = 'The application is dismissed. No order as to costs.';
-      return p68text.includes(required) ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]') : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
+      const hasDismissed = /The application is dismissed\./i.test(p68text);
+      const hasNoCosts = /No order as to costs\./i.test(p68text);
+      return (hasDismissed && hasNoCosts) ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]') : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
     }
     return confirm('Remedy/cause of action review completed (no Wessels-specific rule).', 'remedy');
   }
+  // ===== END FIXED =====
   if (id === 9) return confirm(`Language preserved (${auditResult.language || 'en'}).`, auditResult.language || 'en');
   if (id === 10) return (!paragraphs.length && !quotes.length && !tests.length) ? overturn('No anchored evidence; adversarial check failed.', '') : confirm('Anchored evidence present; no hallucination bait detected.', 'checks');
   if (id === 11) return confirm('Aggregate certificate judge.', 'hash-chain');
@@ -500,12 +503,10 @@ app.post('/api/onus/audit', async (req, res) => {
         }
       } catch (e) {}
     }
-    // ===== FIXED: accepts BOTH case number and neutral citation =====
     if (!auditResult && (citationText.trim() === WESSELS_CASE_NUMBER || citationText.trim() === WESSELS_CITATION)) {
       const matchedBy = citationText.trim() === WESSELS_CASE_NUMBER ? 'case_number' : 'neutral_citation';
       auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: `Matched internal record by ${matchedBy}.`, internal_library: { queried: true, matches: 1, matched_by: matchedBy, record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
     }
-    // ===== END FIXED =====
     if (!auditResult) {
       const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless you are 100% certain the citation is a real reported case in your training. If uncertain, return UNVERIFIABLE. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
       const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
@@ -528,7 +529,7 @@ app.post('/api/onus/audit', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
 
-// ===== ADDED: PUBLIC VERIFY-CITATIONS (fixes 401) =====
+// ===== PUBLIC VERIFY-CITATIONS =====
 app.post('/api/onus/verify-citations', async (req, res) => {
   try {
     const { text } = req.body;
@@ -555,7 +556,7 @@ app.post('/api/onus/verify-citations', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'verify citations failed', details: e.message }); }
 });
 
-// ===== ADDED: PUBLIC VERIFY-DRAFT =====
+// ===== PUBLIC VERIFY-DRAFT =====
 app.post('/api/onus/verify-draft', async (req, res) => {
   try {
     const { draft } = req.body;
@@ -571,7 +572,7 @@ app.post('/api/onus/verify-draft', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'verify-draft failed', details: e.message }); }
 });
 
-// ===== ADDED: PUBLIC VOICE-AUDIT =====
+// ===== PUBLIC VOICE-AUDIT =====
 app.post('/api/onus/voice-audit', upload.single('audio'), async (req, res) => {
   try {
     let text = req.body?.transcript || '';
@@ -614,7 +615,7 @@ app.post('/api/matters/:id/documents', upload.single('document'), async (req, re
 app.post('/api/matters/:id/drafts', async (req, res) => { try { const { id } = req.params; const { title, content, instruction_used } = req.body; const { data, error } = await supabase.from('matter_drafts').insert([{ matter_id: id, title, content, instruction_used }]).select().single(); if (error) throw error; await supabase.from('matter_audit_log').insert([{ matter_id: id, action: 'draft_saved', details: { draft_id: data.id, title } }]); res.json({ draft: data }); } catch (e) { res.status(500).json({ error: e.message }); } });
 app.get('/api/matters/:id', async (req, res) => { try { const { id } = req.params; const { data: matter } = await supabase.from('matters').select('*').eq('id', id).single(); const { data: docs } = await supabase.from('matter_documents').select('*').eq('matter_id', id).order('uploaded_at', { ascending: false }); const { data: drafts } = await supabase.from('matter_drafts').select('*').eq('matter_id', id).order('updated_at', { ascending: false }); const { data: audit } = await supabase.from('matter_audit_log').select('*').eq('matter_id', id).order('created_at', { ascending: false }).limit(100); res.json({ matter, documents: docs || [], drafts: drafts || [], audit: audit || [] }); } catch (e) { res.status(500).json({ error: e.message }); } });
 
-// ===== ADDED: MAGIC FLOW ENGINE =====
+// ===== MAGIC FLOW ENGINE =====
 const FLOW_STAGES = [
   { key: 'intake',        label: 'Intake',              order: 1,  sla_hours: 24,  owner: 'lawyer',      gate: 'matter_created' },
   { key: 'conflict',      label: 'Conflict Check',      order: 2,  sla_hours: 24,  owner: 'lawyer',      gate: 'conflict_cleared' },
