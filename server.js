@@ -451,7 +451,6 @@ function evaluateJudge(judge, auditResult, citationText) {
   if (id === 5) return flags.find(f => /adverse/i.test(f)) ? overturn('Adverse authority not addressed.', 'flags') : confirm('No unaddressed adverse authority flagged.', 'flags');
   if (id === 6) { const proc = flags.find(f => /procedure|condonation|service|dies|enrol/i.test(f)); return proc ? overturn(`Procedural/condonation issue flagged: ${proc}`, 'flags') : confirm('No procedural or condonation defect flagged.', 'scope'); }
   if (id === 7) { const con = flags.find(f => /constitution|s2|s39|s36|bill of rights/i.test(f)); return con ? overturn(`Constitutional issue flagged: ${con}`, 'flags') : confirm('No constitutional inconsistency flagged.', 'scope'); }
-  // ===== FIXED: Judge 8 — regex check handles the numbered two-line form of ¶68 =====
   if (id === 8) {
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
     if (recordId === WESSELS_RECORD_ID) {
@@ -463,7 +462,6 @@ function evaluateJudge(judge, auditResult, citationText) {
     }
     return confirm('Remedy/cause of action review completed (no Wessels-specific rule).', 'remedy');
   }
-  // ===== END FIXED =====
   if (id === 9) return confirm(`Language preserved (${auditResult.language || 'en'}).`, auditResult.language || 'en');
   if (id === 10) return (!paragraphs.length && !quotes.length && !tests.length) ? overturn('No anchored evidence; adversarial check failed.', '') : confirm('Anchored evidence present; no hallucination bait detected.', 'checks');
   if (id === 11) return confirm('Aggregate certificate judge.', 'hash-chain');
@@ -492,6 +490,21 @@ app.post('/api/onus/audit', async (req, res) => {
   try {
     const citationText = req.body.citation || req.body.citationText || req.body.query;
     if (!citationText) return res.status(400).json({ error: 'Citation required' });
+
+    // ===== DEFENSIVE: extract neutral citation from a sentence =====
+    const neutralMatch = citationText.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/);
+    if (neutralMatch && neutralMatch[0].trim() !== citationText.trim()) {
+      try {
+        const r2 = await fetch(`http://127.0.0.1:${port}/api/onus/audit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ citation: neutralMatch[0].trim() })
+        });
+        if (r2.ok) return res.json(await r2.json());
+      } catch (e) { /* fall through to normal path */ }
+    }
+    // ===== END DEFENSIVE =====
+
     let auditResult = null;
     if (openai && supabase) {
       try {
