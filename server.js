@@ -548,6 +548,56 @@ function deriveFlowState(events) {
   };
 }
 
+// ===== AUTH SIGN-IN PROXY (Hostinger frontend → Render → Supabase) =====
+app.post('/api/auth/signin', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!email || !password) return res.status(400).json({ error: 'email and password required' });
+
+    const supaUrl = process.env.SUPABASE_URL;
+    const anonKey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_KEY;
+    if (!supaUrl || !anonKey) return res.status(500).json({ error: 'Supabase env missing on Render' });
+
+    const r = await fetch(`${supaUrl}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: {
+        'apikey': anonKey,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await r.json();
+    if (!r.ok) return res.status(r.status).json({ error: data.error_description || data.msg || data.error || 'Sign in failed', raw: data });
+    return res.json(data);
+  } catch (e) {
+    return res.status(500).json({ error: 'signin proxy failed', details: e.message });
+  }
+});
+
+app.post('/api/auth/refresh', async (req, res) => {
+  try {
+    const { refresh_token } = req.body || {};
+    if (!refresh_token) return res.status(400).json({ error: 'refresh_token required' });
+    const supaUrl = process.env.SUPABASE_URL;
+    const anonKey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_KEY;
+    if (!supaUrl || !anonKey) return res.status(500).json({ error: 'Supabase env missing on Render' });
+
+    const r = await fetch(`${supaUrl}/auth/v1/token?grant_type=refresh_token`, {
+      method: 'POST',
+      headers: {
+        'apikey': anonKey,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ refresh_token })
+    });
+    const data = await r.json();
+    if (!r.ok) return res.status(r.status).json({ error: data.error_description || data.msg || data.error || 'Refresh failed', raw: data });
+    return res.json(data);
+  } catch (e) {
+    return res.status(500).json({ error: 'refresh proxy failed', details: e.message });
+  }
+});
+
 // ===== CSV INGEST =====
 app.post('/api/admin/bulk-cases', requireAdmin, upload.array('documents', 20), async (req, res) => {
   try {
@@ -708,7 +758,6 @@ app.post('/api/onus/audit', async (req, res) => {
     const citationText = req.body.citation || req.body.citationText || req.body.query;
     if (!citationText) return res.status(400).json({ error: 'Citation required' });
 
-    // DEFENSIVE: extract neutral citation from a sentence
     const neutralMatch = citationText.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/);
     if (neutralMatch && neutralMatch[0].trim() !== citationText.trim()) {
       try {
@@ -1036,7 +1085,7 @@ app.get('/api/inbox/messages', async (req, res) => { try { const { data, error }
 app.post('/api/users/signup', async (req, res) => { try { const { email, name, profession, profession_slug } = req.body; if (!email) return res.status(400).json({ error: 'email required' }); const { data, error } = await supabase.from('users').upsert([{ email, name: name || '', profession: profession || 'lawyer', profession_slug: profession_slug || 'lawyer' }], { onConflict: 'email' }).select().single(); if (error) throw error; res.json({ status: 'success', user: data }); } catch (e) { res.status(500).json({ error: 'signup failed', details: e.message }); } });
 app.get('/api/users/me', async (req, res) => { try { res.json({ status: 'success', user: req.user || { email: req.headers['x-user-email'] || null } }); } catch (e) { res.status(500).json({ error: 'me failed', details: e.message }); } });
 
-// ===== PROFESSIONS (minimal stub for Prompt 11 directory) =====
+// ===== PROFESSIONS =====
 app.get('/api/professions', async (req, res) => { try { const { data } = await supabase.from('professions').select('*').order('name', { ascending: true }).limit(500); res.json({ status: 'success', professions: data || [] }); } catch (e) { res.status(500).json({ error: e.message }); } });
 app.get('/api/professions/:slug', async (req, res) => { try { const { data } = await supabase.from('professions').select('*').eq('slug', req.params.slug).maybeSingle(); res.json({ status: 'success', profession: data || null }); } catch (e) { res.status(500).json({ error: e.message }); } });
 
@@ -1045,8 +1094,9 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'Onus Probandi backend',
-    version: '2.0.0',
+    version: '3.1.2',
     routes: [
+      '/api/auth/signin', '/api/auth/refresh',
       '/api/onus/audit', '/api/onus/verify-citations', '/api/onus/verify-draft',
       '/api/onus/draft-sa-document', '/api/onus/speak-to-draft',
       '/api/onus/harvey-protocol', '/api/onus/redline', '/api/onus/templates',
