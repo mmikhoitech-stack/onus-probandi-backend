@@ -326,7 +326,7 @@ const runQuotationChecks = (paragraphs) => { const map = new Map(paragraphs.map(
 const runTestChecks = (paragraphs) => { const map = new Map(paragraphs.map(p => [p.paragraph, p.text])); return TEST_ANCHORS.map(t => { const evidence = t.anchor.map(n => ({ paragraph: n, text: map.get(n) || '' })); const hasText = evidence.some(e => e.text && e.text.length > 0); return { test_id: t.test_id, name: t.name, anchor_paragraph: t.anchor, evidence, status: hasText ? 'assessed' : 'not_assessed', version: 'wessels-2024-04-22-v3', validity_dates: { judgment_date: '2024-04-22', reviewed_at: new Date().toISOString().slice(0, 10), valid_from: '2024-04-22', valid_to: null }, source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: t.anchor, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }, assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.' }; }); };
 
 // ===== WESSELS =====
-const WESSELS_RECORD_ID = 'cdrdn0v4daed5fk';
+const WESSELS_RECORD_ID ='48583bdc-182b-4211-909e-26b74849d8bd';
 const WESSELS_CASE_NUMBER = '2024/030523';
 const WESSELS_CITATION = '[2024] ZAGPPHC 390';
 const WESSELS_COURT = 'Gauteng Division, Pretoria';
