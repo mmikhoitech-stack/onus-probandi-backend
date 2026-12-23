@@ -169,7 +169,7 @@ const requireTrial = async (req, res, next) => {
   } catch (e) { next(); }
 };
 
-// ===== STRICT COMPLIANCE (v3.1.3 — smart party detection) =====
+// ===== STRICT COMPLIANCE (v3.1.4 — full smart regex detection) =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
@@ -191,16 +191,56 @@ const STRICT_COMPLIANCE_RULES = {
 function validateStrictCompliance(templateName, draft) {
   const r = STRICT_COMPLIANCE_RULES[templateName] || { must_include: ['court', 'case number', 'parties', 'prayer'], forbidden: ['LPC-compliant claim'] };
   const text = String(draft || '').toLowerCase();
-  const hasParties = /parties|plaintiff|defendant|applicant|respondent|in the matter between/.test(text);
+
+  const smartCheck = {
+    'parties': /parties|plaintiff|defendant|applicant|respondent|in the matter between/,
+    'case number': /case\s*(?:no\.?|number)|20\d{2}\/\d{4,6}|\[20\d{2}\]\s*z[a-z]+\s*\d+/i,
+    'prayer': /prayer|for an order|relief sought|following terms|wherefore|costs of (?:this|the) (?:application|action)|dismissed|granted/i,
+    'notice': /take notice|notice is hereby given/i,
+    'address': /address|domicilium|service/i,
+    'court': /in the\s+(?:high\s+)?court|magistrat|division|gauteng|pretoria|cape town|durban|johannesburg/i,
+    'title': /in the matter between|case\s*(?:no|number)|judgment|affidavit/i,
+    'particulars': /particulars|material facts|numbered paragraph/i,
+    'amount': /r\d|rand|amount|sum of/i,
+    'costs': /costs|cost order/i,
+    'demand': /demand|within\s+\d+\s+days/i,
+    'deponent': /i,?\s+the undersigned|deponent|i hereby make oath/i,
+    'authority': /duly authorised|capacity|authority/i,
+    'paragraphs': /\d+\.|numbered paragraph/i,
+    'annexures': /annexure|annexed|marked\s+"?[a-z]+"?/i,
+    'commissioner': /commissioner of oaths|certify/i,
+    'grounds': /grounds|reasons/i,
+    'prospects': /prospects of success|reasonable prospects/i,
+    'heading': /heading|title of the matter/i,
+    'introduction': /introduction|1\.\s/i,
+    'facts': /facts|background/i,
+    'authorities': /authorities|cited|citations/i,
+    'notice of motion': /notice of motion/i,
+    'affidavit': /affidavit/i,
+    'judgment': /judgment|judgement/i,
+    'admit': /admit|admitted/i,
+    'deny': /deny|denied/i,
+    'cause of action': /cause of action|ground of complaint/i,
+    'material facts': /material facts|facts relied/i,
+    'relief': /relief|order|wherefore/i
+  };
+
   const missing = (r.must_include || []).filter(k => {
-    if (k.toLowerCase() === 'parties') return !hasParties;
-    return !text.includes(k.toLowerCase());
+    const key = k.toLowerCase();
+    if (smartCheck[key]) return !smartCheck[key].test(text);
+    return !text.includes(key);
   });
+
   const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
   const citations = [...new Set((String(draft || '').match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
   const passed = missing.length === 0 && forbidden.length === 0;
+
   return {
-    template: templateName, passed, missing, forbidden, citations_found: citations.length,
+    template: templateName,
+    passed,
+    missing,
+    forbidden,
+    citations_found: citations.length,
     rules: r.rules || [],
     compliance_certificate: passed
       ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() }
@@ -424,7 +464,7 @@ async function addJudgesGate(auditResult, citationText) {
 // ===== ROOT + HEALTH =====
 app.get('/', (req, res) => {
   res.json({
-    status: 'ok', service: 'onus-probandi-backend', version: '3.1.3', products: ['onus_probandi', 'ludus', 'creditrehab'],
+    status: 'ok', service: 'onus-probandi-backend', version: '3.1.4', products: ['onus_probandi', 'ludus', 'creditrehab'],
     routes: [
       '/api/onus/audit', '/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations',
       '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
@@ -582,7 +622,7 @@ app.post('/api/onus/audit', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
 });
 
-// ===== VERIFY CITATIONS (no auth — public wrapper) =====
+// ===== VERIFY CITATIONS (no auth) =====
 app.post('/api/onus/verify-citations', async (req, res) => {
   try {
     const { text, matter_id } = req.body;
@@ -771,7 +811,7 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Multi-cojudge failed', details: e.message }); }
 });
 
-// ===== PRECEDENT SEARCH (RESTORED) =====
+// ===== PRECEDENT SEARCH =====
 app.get('/api/onus/search', async (req, res) => {
   try {
     const { q, court, year, test, limit = 50 } = req.query;
@@ -1049,7 +1089,7 @@ app.post('/api/court/bundle/generate', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'bundle generate failed', details: e.message }); }
 });
 
-// ===== JUDGES' ERRORS (RESTORED) =====
+// ===== JUDGES' ERRORS =====
 app.get('/api/court/judges-errors', async (req, res) => {
   try {
     const { data, error } = await supabase.from('judicial_error').select('*').eq('is_active', true).order('created_at', { ascending: false }).limit(100);
@@ -1157,7 +1197,7 @@ app.get('/api/matters/:id/documents', async (req, res) => {
   try { const { data, error } = await supabase.from('matter_documents').select('id, file_name, document_type, uploaded_at').eq('matter_id', req.params.id).order('uploaded_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', documents: data || [] }); } catch (e) { res.status(500).json({ error: 'documents failed', details: e.message }); }
 });
 
-// ===== TABULAR REVIEW (RESTORED) =====
+// ===== TABULAR REVIEW =====
 app.post('/api/matters/:id/review', async (req, res) => {
   try {
     const { columns } = req.body || {};
@@ -1449,9 +1489,9 @@ ensureTables()
     await seedWesselsAnchors();
     await seedDeviation();
     await seedAgents();
-    app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port} — v3.1.3`); });
+    app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port} — v3.1.4`); });
   })
   .catch(err => {
     console.error('Boot warning:', err.message);
-    app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port} (with boot warning) — v3.1.3`); });
+    app.listen(port, () => { console.log(`Master Backend is LIVE on port ${port} (with boot warning) — v3.1.4`); });
   });
