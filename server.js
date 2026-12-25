@@ -1231,13 +1231,24 @@ app.get('/api/inbox/messages', async (req, res) => {
 
 // ===== ADVOCATE =====
 app.post('/api/advocate/briefs', async (req, res) => {
-  try { const { matter_id, brief_text, bundle_ref, user_id } = req.body; const { data, error } = await supabase.from('advocate_briefs').insert([{ matter_id, user_id: user_id || req.user?.id || null, brief_text, bundle_ref }]).select().single(); if (error) throw error; if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'advocate', event_type: 'advocate_brief_created', source: 'app', details: { bundle_ref } }); res.json({ status: 'success', brief: data }); } catch (e) { res.status(500).json({ error: 'brief failed', details: e.message }); }
-});
-app.get('/api/advocate/briefs', async (req, res) => {
-  try { const { data, error } = await supabase.from('advocate_briefs').select('*').order('created_at', { ascending: false }); if (error) throw error; res.json({ status: 'success', briefs: data || [] }); } catch (e) { res.status(500).json({ error: 'briefs failed', details: e.message }); }
-});
-app.post('/api/advocate/opposition-risk', async (req, res) => {
-  try { const { draft_text } = req.body; const risk = await callDeepSeek(`You are a South African advocate. Analyze this draft and list the likely opposing arguments, the authorities for each, and the risks.`, draft_text || ''); res.json({ status: 'success', opposition_risk: risk }); } catch (e) { res.status(500).json({ error: 'opposition risk failed', details: e.message }); }
+  try {
+    const { draft_text, matter_id, brief_type } = req.body;
+    if (!draft_text) return res.status(400).json({ error: 'draft_text required' });
+    const raw = await callDeepSeek(
+      `Generate a silk-style counsel brief. Output strict JSON only: {"facts":"","issues":[],"authorities":[],"test_map":[],"risks":[],"recommendation":"settle|issue|amend"}`,
+      `BRIEF TYPE: ${brief_type || 'silk-style'}\nDRAFT:\n${String(draft_text).substring(0, 40000)}`
+    );
+    const analysis = parseJsonLoose(raw);
+    const briefText = JSON.stringify(analysis);
+    const { data: brief, error } = await supabase
+      .from('advocate_briefs')
+      .insert([{ matter_id: matter_id || null, user_id: req.user?.id || null, brief_text: briefText, bundle_ref: null, status: 'open' }])
+      .select()
+      .single();
+    if (error) throw error;
+    if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'advocate', event_type: 'advocate_brief_created', source: 'app', details: { brief_id: brief?.id, brief_type } });
+    res.json({ status: 'success', protocol: 'counsel_brief', brief_id: brief?.id, brief, analysis });
+  } catch (e) { res.status(500).json({ error: 'counsel brief failed', details: e.message }); }
 });
 
 // ===== COURT =====
