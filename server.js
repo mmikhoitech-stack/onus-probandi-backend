@@ -1551,4 +1551,4 @@ ensureTables().then(async () => {
 }).catch(err => {
   console.error('Boot warning:', err.message);
   app.listen(port, () => { console.log(`onus-probandi-backend v3.1.4 LIVE on port ${port} (with warning)`); });
-});V
+});
