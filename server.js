@@ -601,7 +601,7 @@ app.post('/api/onus/harvey-protocol', async (req, res) => {
   try {
     const { selected_text, matter_id } = req.body;
     if (!selected_text) return res.status(400).json({ error: 'selected_text required' });
-    const sys = `You are the Harvey Protocol — ruthless SA legal review engine. Output strict JSON: {"citations":[...],"tests_applied":[...],"tests_missed":[...],"authorities":[...],"procedural_flaws":[...],"constitutional_issues":[...],"summary":"..."}`;
+    const sys = `You are the Harvey Protocol — ruthless SA legal review engine. Output strict JSON: {"citations":["<citation>"],"tests_applied":["<test name>"],"tests_missed":["<test name>"],"authorities":["<authority>"],"procedural_flaws":["<flaw>"],"constitutional_issues":["<issue>"],"summary":"<summary>"}`;
     const raw = await callDeepSeek(sys, `SELECTED TEXT:\n${selected_text.substring(0, 40000)}`);
     const analysis = parseJsonLoose(raw);
     const citations = [...new Set((selected_text.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
@@ -614,7 +614,6 @@ app.post('/api/onus/harvey-protocol', async (req, res) => {
     res.json({ status: 'success', protocol: 'harvey', analysis, verifications });
   } catch (e) { res.status(500).json({ error: 'harvey protocol failed', details: e.message }); }
 });
-
 // ===== COJUDGE FULL BENCH =====
 const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
 app.post('/api/onus/cojudge-full-bench', uploadFields, async (req, res) => {
