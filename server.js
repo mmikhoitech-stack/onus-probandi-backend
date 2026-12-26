@@ -1234,9 +1234,11 @@ app.post('/api/advocate/briefs', async (req, res) => {
     const { draft_text, matter_id, brief_type } = req.body;
     if (!draft_text) return res.status(400).json({ error: 'draft_text required' });
     const raw = await callDeepSeek(
-     `Generate a silk-style counsel brief. Output strict JSON only: {"facts":"","issues":[],"authorities":[],"test_map":[{"element":"<the legal test or requirement>","authority":"<the case or statute supporting the test>","evidence":"<what the applicant must show to satisfy the test>"}],"risks":[],"recommendation":"settle|issue|amend"}
+      `Generate a silk-style counsel brief. Output strict JSON only: {"facts":"","issues":[],"authorities":[],"test_map":[{"element":"<the legal test or requirement>","authority":"<the case or statute supporting the test>","evidence":"<what the applicant must show to satisfy the test>"}],"risks":[],"recommendation":"settle|issue|amend"}
 
 Every test_map item must use exactly the keys: element, authority, evidence. Do not use test, source, application, elements, evidence_required, or draft_gap.`,
+      `BRIEF TYPE: ${brief_type || 'silk-style'}\nDRAFT:\n${String(draft_text).substring(0, 40000)}`
+    );
     const analysis = parseJsonLoose(raw);
     const briefText = JSON.stringify(analysis);
     const { data: brief, error } = await supabase
