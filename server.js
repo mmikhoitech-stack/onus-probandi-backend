@@ -473,7 +473,6 @@ const RSI_DOMAINS = [
   { domain: 'Patent law', count: 2 }, { domain: "Children's Law", count: 1 }, { domain: 'POCA (chapter 5)', count: 1 },
   { domain: 'Public Service Act s17(3)(a)(i) and (b)', count: 1 }
 ];
-
 const RSI_TEMPORAL_ERAS = [
   { era_code: 'ROMAN_DUTCH', era_name: 'Roman-Dutch', year_from: 1652, year_to: 1799, binding_status: 'historical', notes: 'Historical authority only — binding only where received into SA law' },
   { era_code: 'BRITISH_COLONIAL', era_name: 'British Colonial', year_from: 1800, year_to: 1909, binding_status: 'historical', notes: 'Colonial reception — binding only where surviving' },
