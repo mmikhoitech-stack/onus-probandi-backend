@@ -179,7 +179,6 @@ function inferTemporalBinding(year) {
 }
 
 function inferTemporalEraSafe(year) {
-  // Returns era object or null — never throws
   if (!year) return null;
   return RSI_TEMPORAL_ERAS.find(e => parseInt(year, 10) >= e.year_from && parseInt(year, 10) <= e.year_to) || null;
 }
@@ -194,66 +193,38 @@ function inferTemporalAuthorityFromYear(year) {
 function failClosedGate(fact) {
   const reasons = [];
   if (!fact || typeof fact !== 'object') return { pass: false, reasons: ['fact must be an object'] };
-
-  // Source reference
   if (!fact.source_url && !fact.source_isbn && !fact.source_name) reasons.push('missing source reference (url / isbn / name)');
   if (fact.source_name && Array.isArray(typeof RSI_SOURCES !== 'undefined' ? RSI_SOURCES : null) && !RSI_SOURCES.some(s => s.source_name === fact.source_name)) reasons.push('source_name not in RSI_SOURCES registry');
-
-  // Anchor
   if (!fact.anchor_paragraph && !fact.anchor_section && !fact.anchor_page) reasons.push('missing anchor (paragraph / section / page)');
-
-  // Temporal authority
   if (!fact.temporal_year) reasons.push('missing temporal_year');
   if (!fact.temporal_era) reasons.push('missing temporal_era');
   if (!fact.temporal_binding) reasons.push('missing temporal_binding');
   if (fact.temporal_era && Array.isArray(typeof RSI_TEMPORAL_ERAS !== 'undefined' ? RSI_TEMPORAL_ERAS : null) && !RSI_TEMPORAL_ERAS.some(e => e.era_code === fact.temporal_era)) reasons.push('temporal_era not in RSI_TEMPORAL_ERAS');
   if (fact.temporal_binding && !RSI_VALID_BINDING.includes(fact.temporal_binding)) reasons.push('invalid temporal_binding');
-
-  // Licence
   if (!fact.licence_status) reasons.push('missing licence_status');
   if (fact.licence_status === 'unknown') reasons.push('licence unknown — cannot enter graph');
   if (fact.licence_status === 'restricted' && !fact.licence_notes) reasons.push('restricted licence with no notes');
   if (fact.licence_status && !RSI_VALID_LICENCE.includes(fact.licence_status)) reasons.push('invalid licence_status');
-
-  // Domain
   if (!fact.domain) reasons.push('missing domain');
   if (fact.domain && Array.isArray(typeof RSI_DOMAINS !== 'undefined' ? RSI_DOMAINS : null) && !RSI_DOMAINS.some(d => d.domain === fact.domain)) reasons.push('domain not in RSI_DOMAINS taxonomy');
-
-  // Agent
   if (!fact.agent_id) reasons.push('missing agent_id');
   if (fact.agent_id && Array.isArray(typeof RSI_AGENT_REGISTRY !== 'undefined' ? RSI_AGENT_REGISTRY : null) && !RSI_AGENT_REGISTRY.some(a => a.agent_id === fact.agent_id)) reasons.push('agent_id not in RSI_AGENT_REGISTRY');
-
   return { pass: reasons.length === 0, reasons };
 }
 
 // ===== RSI QUEUE HELPER =====
 async function queueRsiIngestFact(fact, reqUser, matterId) {
-  // Auto-fill temporal_era + temporal_binding from temporal_year if missing
   if (fact && fact.temporal_year && !fact.temporal_era) fact.temporal_era = inferTemporalEra(fact.temporal_year);
   if (fact && fact.temporal_year && !fact.temporal_binding) fact.temporal_binding = inferTemporalBinding(fact.temporal_year);
-
   const gate = failClosedGate(fact);
   try {
     await supabase.from('rsi_ingest_queue').insert([{
-      source_type: fact.source_type || null,
-      source_url: fact.source_url || null,
-      source_isbn: fact.source_isbn || null,
-      source_name: fact.source_name || null,
-      domain: fact.domain || null,
-      temporal_year: fact.temporal_year || null,
-      temporal_era: fact.temporal_era || null,
-      temporal_binding: fact.temporal_binding || null,
-      licence_status: fact.licence_status || null,
-      licence_notes: fact.licence_notes || null,
-      anchor_paragraph: fact.anchor_paragraph || null,
-      anchor_section: fact.anchor_section || null,
-      anchor_page: fact.anchor_page || null,
-      agent_id: fact.agent_id || null,
-      verification_status: gate.pass ? 'verified' : 'rejected',
-      verification_reasons: gate.reasons,
-      user_id: reqUser?.id || null,
-      matter_id: matterId || fact.matter_id || null,
-      verified_at: gate.pass ? new Date().toISOString() : null
+      source_type: fact.source_type || null, source_url: fact.source_url || null, source_isbn: fact.source_isbn || null, source_name: fact.source_name || null,
+      domain: fact.domain || null, temporal_year: fact.temporal_year || null, temporal_era: fact.temporal_era || null, temporal_binding: fact.temporal_binding || null,
+      licence_status: fact.licence_status || null, licence_notes: fact.licence_notes || null, anchor_paragraph: fact.anchor_paragraph || null,
+      anchor_section: fact.anchor_section || null, anchor_page: fact.anchor_page || null, agent_id: fact.agent_id || null,
+      verification_status: gate.pass ? 'verified' : 'rejected', verification_reasons: gate.reasons,
+      user_id: reqUser?.id || null, matter_id: matterId || fact.matter_id || null, verified_at: gate.pass ? new Date().toISOString() : null
     }]);
   } catch (e) {}
   return gate;
@@ -486,7 +457,6 @@ const RSI_TEMPORAL_ERAS = [
 ];
 
 const RSI_AGENT_REGISTRY = [
-  // Tier 1 — Corpus Ingestion (20)
   { agent_id: 'statute-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
   { agent_id: 'statute-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
   { agent_id: 'statute-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
@@ -507,7 +477,6 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'rules-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
   { agent_id: 'rules-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
   { agent_id: 'rules-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
-  // Tier 2 — Canonicalisation (15)
   { agent_id: 'citation-canon-1', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
   { agent_id: 'citation-canon-2', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
   { agent_id: 'citation-canon-3', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
@@ -523,7 +492,6 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'historical-map-2', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
   { agent_id: 'historical-map-3', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
   { agent_id: 'historical-map-4', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
-  // Tier 3 — Test Instrument (15)
   { agent_id: 'test-extract-1', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
   { agent_id: 'test-extract-2', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
   { agent_id: 'test-extract-3', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
@@ -539,7 +507,6 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'test-cross-1', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
   { agent_id: 'test-cross-2', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
   { agent_id: 'test-cross-3', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
-  // Tier 4 — Deviation & Overruling (10)
   { agent_id: 'overruling-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
   { agent_id: 'overruling-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
   { agent_id: 'overruling-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
@@ -550,7 +517,6 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'statute-amend-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
   { agent_id: 'statute-amend-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
   { agent_id: 'statute-amend-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
-  // Tier 5 — Constitutional & International (10)
   { agent_id: 'const-section-1', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
   { agent_id: 'const-section-2', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
   { agent_id: 'const-section-3', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
@@ -561,7 +527,6 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'intl-law-3', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
   { agent_id: 'intl-law-4', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
   { agent_id: 'intl-law-5', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
-  // Tier 6 — Future-Law & Guidance (10)
   { agent_id: 'trend-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
   { agent_id: 'trend-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
   { agent_id: 'trend-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
@@ -572,7 +537,6 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'guidance-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
   { agent_id: 'guidance-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
   { agent_id: 'guidance-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
-  // Tier 7 — RSI Supervision & Quality (20)
   { agent_id: 'hallucination-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 1, status: 'active' },
   { agent_id: 'hallucination-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 1, status: 'active' },
   { agent_id: 'hallucination-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 2, status: 'pending' },
@@ -595,29 +559,26 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'correction-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 2, status: 'pending' }
 ];
 
+// ✅ FIXED: RSI_SOURCES array — Google Books entry completed + array closed
 const RSI_SOURCES = [
-  // Tier A — Public domain / open access (ingest allowed)
   { source_name: 'SAFLII', source_url: 'https://www.saflii.org/', source_type: 'judgments+legislation+journals', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'SAFLII open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE', temporal_year_from: 1877, temporal_year_to: 2027, ingest_allowed: true },
   { source_name: 'LawLibrary.org.za', source_url: 'https://lawlibrary.org.za/taxonomy/', source_type: 'judgments+legislation+journals+curated', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE+GUIDANCE', temporal_year_from: 1652, temporal_year_to: 2027, ingest_allowed: true },
   { source_name: 'Constitutional Court of SA', source_url: 'https://www.concourt.org.za/', source_type: 'judgments', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Court website — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
   { source_name: 'SA Government Gazette', source_url: 'https://www.gov.za/documents', source_type: 'gazette+acts+bills', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Government publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
   { source_name: 'Parliament of SA', source_url: 'https://www.parliament.gov.za/', source_type: 'bills+acts+submissions', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Parliament publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW+PROPOSED_FUTURE', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
-  // Tier B — Licensed / open web (ingest blocked)
   { source_name: 'De Rebus', source_url: 'https://www.derebus.org.za/', source_type: 'articles+commentary', source_tier: 'B', licence_status: 'open_web', licence_notes: 'Open web access — not for model training unless terms permit', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: false },
   { source_name: 'Juta', source_url: 'https://www.jutalaw.co.za/', source_type: 'law_reports+journals+textbooks', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription; do not ingest without licence', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
   { source_name: 'LexisNexis South Africa', source_url: 'https://www.lexisnexis.co.za/', source_type: 'law_reports+commentary', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
   { source_name: 'SABINET', source_url: 'https://www.sabinet.co.za/', source_type: 'journals+law_reports', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1961, temporal_year_to: 2027, ingest_allowed: false },
-  // Tier C — Open academic journals
   { source_name: 'SAFLII Open Access Journals', source_url: 'https://www.saflii.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
   { source_name: 'SciELO South Africa', source_url: 'https://scielo.org.za/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 2000, temporal_year_to: 2027, ingest_allowed: true },
   { source_name: 'AJOL', source_url: 'https://www.ajol.info/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
   { source_name: 'DOAJ', source_url: 'https://doaj.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'INT', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  // Tier D — Historical Roman-Dutch / British colonial
   { source_name: 'Internet Archive', source_url: 'https://archive.org/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'ZA+NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
-  { source_name: 'Google Books — Roman-Dutch', source_url: 'https://books.google.com/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'NL+UK', authority_class:
+  { source_name: 'Google Books — Roman-Dutch', source_url: 'https://books.google.com/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true }
+];
 
 // ===== RSI SEED FUNCTIONS =====
-
 async function seedTemporalAuthority() {
   if (!supabase) return;
   try {
@@ -728,6 +689,7 @@ async function addJudgesGate(auditResult, citationText) {
   }
   return { ...auditResult, judges, pre_print_status, certificate };
 }
+
 // ===== ROOT + HEALTH =====
 app.get('/', (req, res) => {
   res.json({
@@ -948,6 +910,7 @@ app.post('/api/onus/harvey-protocol', async (req, res) => {
     res.json({ status: 'success', protocol: 'harvey', analysis, verifications });
   } catch (e) { res.status(500).json({ error: 'harvey protocol failed', details: e.message }); }
 });
+
 // ===== COJUDGE FULL BENCH =====
 const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
 app.post('/api/onus/cojudge-full-bench', uploadFields, async (req, res) => {
@@ -1632,7 +1595,6 @@ app.post('/api/advocate/opposition-risk', async (req, res) => {
       risk_report,
       vulnerabilities,
       verifications,
-      // flat backup (for legacy frontends)
       adverse_authorities: parsed.adverse_authorities || [],
       counter_tests: parsed.counter_tests || [],
       procedural_objections: parsed.procedural_objections || [],
