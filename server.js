@@ -12,14 +12,24 @@ const XLSX = require('xlsx');
 const PDFDocument = require('pdfkit');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
-const helmet = require('helmet');
-
-const app = express();
+const helmet = require('helmet');const app = express();
 const port = process.env.PORT || 10000;
-app.use(cors({ origin: '*', credentials: true, allowedHeaders: ['Content-Type','Authorization','x-admin-secret','apikey'], methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'] }));
+
+// Trust Render's reverse proxy so rate-limiting sees the real client IP, not the proxy IP
+app.set('trust proxy', 1);
+
+// CORS: Use origin: true instead of '*' so credentials: true is spec-compliant and CORS headers attach properly
+app.use(cors({
+  origin: true,
+  credentials: true,
+  allowedHeaders: ['Content-Type','Authorization','x-admin-secret','apikey'],
+  methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS']
+}));
+
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
 const emailLimiter = rateLimit({ windowMs: 60000, max: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many email requests, try again in a minute.' } });
 app.use('/api/send-email', emailLimiter);
 
@@ -29,7 +39,6 @@ const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY ? createCl
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
 const ADMIN_SECRET = process.env.ADMIN_SECRET || null;
 const RENDER_URL = process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com';
-
 // ===== TAXONOMY =====
 const detectAuthority = (sourceType, citation = '') => {
   const st = (sourceType || '').toLowerCase(); const c = (citation || '').toUpperCase();
