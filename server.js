@@ -153,6 +153,111 @@ const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex'
 const normaliseCitation = (s) => String(s || '').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, ' ').trim();
 const parseJsonLoose = (raw) => { try { return JSON.parse(String(raw).replace(/```json/gi, '').replace(/```/g, '').trim()); } catch { return { raw, parse_error: true }; } };
 
+// ===== RSI BRAIN WAVE 1 — HELPERS =====
+const RSI_VALID_BINDING = ['historical', 'full_authority', 'proposed'];
+const RSI_VALID_LICENCE = ['public_domain', 'licensed', 'restricted', 'unknown', 'open_access', 'open_web'];
+
+function inferTemporalEra(year) {
+  if (!year) return null;
+  const y = parseInt(year, 10);
+  if (y >= 1652 && y <= 1799) return 'ROMAN_DUTCH';
+  if (y >= 1800 && y <= 1909) return 'BRITISH_COLONIAL';
+  if (y >= 1910 && y <= 1960) return 'UNION_1910';
+  if (y >= 1961 && y <= 1993) return 'REPUBLIC_1961';
+  if (y >= 1994 && y <= 1995) return 'POST_CONSTITUTION_1994';
+  if (y >= 1996 && y <= 2027) return 'FULL_AUTHORITY_1996_2027';
+  if (y >= 2028) return 'PROPOSED_FUTURE';
+  return null;
+}
+
+function inferTemporalBinding(year) {
+  const era = inferTemporalEra(year);
+  if (!era) return null;
+  const row = RSI_TEMPORAL_ERAS.find(e => e.era_code === era);
+  return row ? row.binding_status : null;
+}
+
+function inferTemporalEraSafe(year) {
+  // Returns era object or null — never throws
+  if (!year) return null;
+  return RSI_TEMPORAL_ERAS.find(e => parseInt(year, 10) >= e.year_from && parseInt(year, 10) <= e.year_to) || null;
+}
+
+function inferTemporalAuthorityFromYear(year) {
+  const era = inferTemporalEraSafe(year);
+  if (!era) return null;
+  return { era_code: era.era_code, era_name: era.era_name, binding_status: era.binding_status, notes: era.notes };
+}
+
+// ===== RSI FAIL-CLOSED GATE =====
+function failClosedGate(fact) {
+  const reasons = [];
+  if (!fact || typeof fact !== 'object') return { pass: false, reasons: ['fact must be an object'] };
+
+  // Source reference
+  if (!fact.source_url && !fact.source_isbn && !fact.source_name) reasons.push('missing source reference (url / isbn / name)');
+  if (fact.source_name && Array.isArray(typeof RSI_SOURCES !== 'undefined' ? RSI_SOURCES : null) && !RSI_SOURCES.some(s => s.source_name === fact.source_name)) reasons.push('source_name not in RSI_SOURCES registry');
+
+  // Anchor
+  if (!fact.anchor_paragraph && !fact.anchor_section && !fact.anchor_page) reasons.push('missing anchor (paragraph / section / page)');
+
+  // Temporal authority
+  if (!fact.temporal_year) reasons.push('missing temporal_year');
+  if (!fact.temporal_era) reasons.push('missing temporal_era');
+  if (!fact.temporal_binding) reasons.push('missing temporal_binding');
+  if (fact.temporal_era && Array.isArray(typeof RSI_TEMPORAL_ERAS !== 'undefined' ? RSI_TEMPORAL_ERAS : null) && !RSI_TEMPORAL_ERAS.some(e => e.era_code === fact.temporal_era)) reasons.push('temporal_era not in RSI_TEMPORAL_ERAS');
+  if (fact.temporal_binding && !RSI_VALID_BINDING.includes(fact.temporal_binding)) reasons.push('invalid temporal_binding');
+
+  // Licence
+  if (!fact.licence_status) reasons.push('missing licence_status');
+  if (fact.licence_status === 'unknown') reasons.push('licence unknown — cannot enter graph');
+  if (fact.licence_status === 'restricted' && !fact.licence_notes) reasons.push('restricted licence with no notes');
+  if (fact.licence_status && !RSI_VALID_LICENCE.includes(fact.licence_status)) reasons.push('invalid licence_status');
+
+  // Domain
+  if (!fact.domain) reasons.push('missing domain');
+  if (fact.domain && Array.isArray(typeof RSI_DOMAINS !== 'undefined' ? RSI_DOMAINS : null) && !RSI_DOMAINS.some(d => d.domain === fact.domain)) reasons.push('domain not in RSI_DOMAINS taxonomy');
+
+  // Agent
+  if (!fact.agent_id) reasons.push('missing agent_id');
+  if (fact.agent_id && Array.isArray(typeof RSI_AGENT_REGISTRY !== 'undefined' ? RSI_AGENT_REGISTRY : null) && !RSI_AGENT_REGISTRY.some(a => a.agent_id === fact.agent_id)) reasons.push('agent_id not in RSI_AGENT_REGISTRY');
+
+  return { pass: reasons.length === 0, reasons };
+}
+
+// ===== RSI QUEUE HELPER =====
+async function queueRsiIngestFact(fact, reqUser, matterId) {
+  // Auto-fill temporal_era + temporal_binding from temporal_year if missing
+  if (fact && fact.temporal_year && !fact.temporal_era) fact.temporal_era = inferTemporalEra(fact.temporal_year);
+  if (fact && fact.temporal_year && !fact.temporal_binding) fact.temporal_binding = inferTemporalBinding(fact.temporal_year);
+
+  const gate = failClosedGate(fact);
+  try {
+    await supabase.from('rsi_ingest_queue').insert([{
+      source_type: fact.source_type || null,
+      source_url: fact.source_url || null,
+      source_isbn: fact.source_isbn || null,
+      source_name: fact.source_name || null,
+      domain: fact.domain || null,
+      temporal_year: fact.temporal_year || null,
+      temporal_era: fact.temporal_era || null,
+      temporal_binding: fact.temporal_binding || null,
+      licence_status: fact.licence_status || null,
+      licence_notes: fact.licence_notes || null,
+      anchor_paragraph: fact.anchor_paragraph || null,
+      anchor_section: fact.anchor_section || null,
+      anchor_page: fact.anchor_page || null,
+      agent_id: fact.agent_id || null,
+      verification_status: gate.pass ? 'verified' : 'rejected',
+      verification_reasons: gate.reasons,
+      user_id: reqUser?.id || null,
+      matter_id: matterId || fact.matter_id || null,
+      verified_at: gate.pass ? new Date().toISOString() : null
+    }]);
+  } catch (e) {}
+  return gate;
+}
+
 // ===== AUTH =====
 const requireAuth = async (req, res, next) => {
   try {
