@@ -653,6 +653,7 @@ async function seedRsiWave1() {
   await seedRsiAgents();
   await seedRsiSources();
 }
+
 // ===== 11-JUDGE GATE =====
 const JUDGE_MANDATES = [
   { id: 1, mandate: 'Citation & Existence' }, { id: 2, mandate: 'Paragraph & Quotation' }, { id: 3, mandate: 'Test Application' },
@@ -727,7 +728,6 @@ async function addJudgesGate(auditResult, citationText) {
   }
   return { ...auditResult, judges, pre_print_status, certificate };
 }
-
 // ===== ROOT + HEALTH =====
 app.get('/', (req, res) => {
   res.json({
