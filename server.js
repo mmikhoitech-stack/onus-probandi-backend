@@ -432,6 +432,7 @@ async function seedDeviation() {
     }
   } catch (e) { console.error('seedDeviation:', e.message); }
 }
+
 async function seedAgents() {
   if (!supabase) return;
   try {
@@ -617,6 +618,39 @@ const RSI_SOURCES = [
   { source_name: 'SAFLII Historical', source_url: 'https://www.saflii.org/', source_type: 'historical_judgments', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical judgments — may ingest', jurisdiction: 'ZA', authority_class: 'HISTORICAL', temporal_year_from: 1877, temporal_year_to: 1960, ingest_allowed: true }
 ];
 
+async function seedTemporalAuthority() {
+  if (!supabase) return;
+  try {
+    for (const e of RSI_TEMPORAL_ERAS) await supabase.from('temporal_authority').upsert([e], { onConflict: 'era_code' });
+    console.log('Seeded temporal_authority.');
+  } catch (e) { console.error('seedTemporalAuthority:', e.message); }
+}
+
+async function seedRsiAgents() {
+  if (!supabase) return;
+  try {
+    for (const a of RSI_AGENT_REGISTRY) {
+      await supabase.from('rsi_agents').upsert([{ ...a, tools: a.tools || [] }], { onConflict: 'agent_id' });
+    }
+    console.log('Seeded rsi_agents:', RSI_AGENT_REGISTRY.length);
+  } catch (e) { console.error('seedRsiAgents:', e.message); }
+}
+
+async function seedRsiSources() {
+  if (!supabase) return;
+  try {
+    for (const s of RSI_SOURCES) {
+      await supabase.from('rsi_sources').upsert([s], { onConflict: 'source_name' });
+    }
+    console.log('Seeded rsi_sources:', RSI_SOURCES.length);
+  } catch (e) { console.error('seedRsiSources:', e.message); }
+}
+
+async function seedRsiWave1() {
+  await seedTemporalAuthority();
+  await seedRsiAgents();
+  await seedRsiSources();
+}
 async function seedTemporalAuthority() {
   if (!supabase) return;
   try {
