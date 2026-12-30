@@ -1068,7 +1068,6 @@ async function seedRsiWave1() {
   await seedRsiAgents();
   await seedRsiSources();
 }
-
 // ===== 11-JUDGE GATE =====
 const JUDGE_MANDATES = [
   { id: 1, mandate: 'Citation & Existence' }, { id: 2, mandate: 'Paragraph & Quotation' }, { id: 3, mandate: 'Test Application' },
@@ -1076,6 +1075,7 @@ const JUDGE_MANDATES = [
   { id: 7, mandate: 'Constitutional Apex (s2/s39(2)/s36)' }, { id: 8, mandate: 'Delict/Causation & Remedy' },
   { id: 9, mandate: 'Language & Meaning (11 official SA languages)' }, { id: 10, mandate: 'Adversarial / Red-team' }, { id: 11, mandate: 'Certificate' }
 ];
+
 function evaluateJudge(judge, auditResult, citationText) {
   const id = judge.id, mandate = judge.mandate; const checks = auditResult.checks || {};
   const paragraphs = checks.paragraph_checks || auditResult.paragraph_checks || [];
@@ -1128,6 +1128,7 @@ function evaluateJudge(judge, auditResult, citationText) {
   if (id === 11) return confirm('Aggregate certificate judge.', 'hash-chain');
   return overturn('Judge has no evaluation rule.', '');
 }
+
 async function addJudgesGate(auditResult, citationText) {
   const judges = JUDGE_MANDATES.map(j => evaluateJudge(j, auditResult, citationText));
   const overturns = judges.filter(j => j.verdict !== 'CONFIRM');
