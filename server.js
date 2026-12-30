@@ -116,6 +116,7 @@ async function ensureTables() {
   ];
   for (const sql of ddl) { try { await supabase.rpc('exec_sql', { sql }); } catch (e) {} }
 }
+
 // ===== HELPERS =====
 const callDeepSeek = async (systemPrompt, userPrompt) => {
   const response = await fetch('https://api.deepseek.com/chat/completions', {
