@@ -615,9 +615,7 @@ const RSI_SOURCES = [
   // Tier D — Historical Roman-Dutch / British colonial
   { source_name: 'Internet Archive', source_url: 'https://archive.org/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'ZA+NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
   { source_name: 'Google Books — Roman-Dutch', source_url: 'https://books.google.com/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
-  { source_name: 'SAFLII Historical', source_url: 'https://www.saflii.org/', source_type: 'historical_judgments', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical judgments — may ingest', jurisdiction: 'ZA', authority_class: 'HISTORICAL', temporal_year_from: 1877, temporal_year_to: 1960, ingest_allowed: true }
-];
-
+  { source_name: 'SAFLII Historical', source_url
 async function seedTemporalAuthority() {
   if (!supabase) return;
   try {
