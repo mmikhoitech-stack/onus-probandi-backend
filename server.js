@@ -252,11 +252,42 @@ const requireAuth = async (req, res, next) => {
     req.user = user; next();
   } catch (e) { res.status(401).json({ error: 'Unauthorized' }); }
 };
-const requireAdmin = (req, res, next) => {
-  const secret = req.headers['x-admin-secret'];
-  if (!ADMIN_SECRET || secret !== ADMIN_SECRET) return res.status(401).json({ error: 'Admin required' });
-  next();
+
+// requireAdmin: accepts EITHER x-admin-secret OR a valid Supabase JWT for an admin email/role
+const requireAdmin = async (req, res, next) => {
+  try {
+    // 1) Server-to-server / ReqBin path: x-admin-secret
+    const secret = req.headers['x-admin-secret'];
+    if (ADMIN_SECRET && secret === ADMIN_SECRET) {
+      req.user = { id: null, email: 'admin@onusprobandi.guru', role: 'admin' };
+      return next();
+    }
+
+    // 2) Browser path: Authorization: Bearer <supabase_access_token>
+    const auth = req.headers.authorization || '';
+    const token = auth.replace('Bearer ', '').trim();
+    if (!token) return res.status(401).json({ error: 'Admin required' });
+
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    if (error || !user) return res.status(401).json({ error: 'Admin required' });
+
+    // Admin check: allow if app_metadata.role === 'admin' OR email is in ADMIN_EMAILS env
+    const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com')
+      .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+
+    const userEmail = (user.email || '').toLowerCase();
+    const appRole = user.app_metadata?.role || user.user_metadata?.role || null;
+
+    if (appRole === 'admin' || ADMIN_EMAILS.includes(userEmail)) {
+      req.user = user;
+      return next();
+    }
+    return res.status(403).json({ error: 'Admin required' });
+  } catch (e) {
+    return res.status(401).json({ error: 'Admin required' });
+  }
 };
+
 const requireTrial = async (req, res, next) => {
   try {
     const { data: user } = await supabase.from('users').select('plan, trial_expires_at').eq('email', req.user.email).maybeSingle();
@@ -265,7 +296,6 @@ const requireTrial = async (req, res, next) => {
     next();
   } catch (e) { next(); }
 };
-
 // ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
