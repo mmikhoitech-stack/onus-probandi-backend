@@ -448,7 +448,6 @@ async function seedAgents() {
     console.log('Seeded agents.');
   } catch (e) { console.error('Agent seed:', e.message); }
 }
-
 // ===== RSI BRAIN WAVE 1 — 100-AGENT LEGAL BRAIN SEEDS =====
 
 const RSI_DOMAINS = [
@@ -651,63 +650,6 @@ async function seedRsiWave1() {
   await seedRsiAgents();
   await seedRsiSources();
 }
-const RSI_SOURCES = [
-  // Tier A — Public domain / open access (ingest allowed)
-  { source_name: 'SAFLII', source_url: 'https://www.saflii.org/', source_type: 'judgments+legislation+journals', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'SAFLII open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE', temporal_year_from: 1877, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'LawLibrary.org.za', source_url: 'https://lawlibrary.org.za/taxonomy/', source_type: 'judgments+legislation+journals+curated', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE+GUIDANCE', temporal_year_from: 1652, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'Constitutional Court of SA', source_url: 'https://www.concourt.org.za/', source_type: 'judgments', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Court website — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'SA Government Gazette', source_url: 'https://www.gov.za/documents', source_type: 'gazette+acts+bills', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Government publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'Parliament of SA', source_url: 'https://www.parliament.gov.za/', source_type: 'bills+acts+submissions', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Parliament publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW+PROPOSED_FUTURE', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
-  // Tier B — Licensed / open web (ingest blocked)
-  { source_name: 'De Rebus', source_url: 'https://www.derebus.org.za/', source_type: 'articles+commentary', source_tier: 'B', licence_status: 'open_web', licence_notes: 'Open web access — not for model training unless terms permit', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: false },
-  { source_name: 'Juta', source_url: 'https://www.jutalaw.co.za/', source_type: 'law_reports+journals+textbooks', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription; do not ingest without licence', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
-  { source_name: 'LexisNexis South Africa', source_url: 'https://www.lexisnexis.co.za/', source_type: 'law_reports+commentary', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
-  { source_name: 'SABINET', source_url: 'https://www.sabinet.co.za/', source_type: 'journals+law_reports', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1961, temporal_year_to: 2027, ingest_allowed: false },
-  // Tier C — Open academic journals
-  { source_name: 'SAFLII Open Access Journals', source_url: 'https://www.saflii.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'SciELO South Africa', source_url: 'https://scielo.org.za/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 2000, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'AJOL', source_url: 'https://www.ajol.info/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'DOAJ', source_url: 'https://doaj.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'INT', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  // Tier D — Historical Roman-Dutch / British colonial
-  { source_name: 'Internet Archive', source_url: 'https://archive.org/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'ZA+NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
-  { source_name: 'Google Books — Roman-Dutch', source_url: 'https://books.google.com/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
-  { source_name: 'SAFLII Historical', source_url: 'https://www.saflii.org/', source_type: 'historical_judgments', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical judgments — may ingest', jurisdiction: 'ZA', authority_class: 'HISTORICAL', temporal_year_from: 1877, temporal_year_to: 1960, ingest_allowed: true }
-];
-
-async function seedTemporalAuthority() {
-  if (!supabase) return;
-  try {
-    for (const e of RSI_TEMPORAL_ERAS) await supabase.from('temporal_authority').upsert([e], { onConflict: 'era_code' });
-    console.log('Seeded temporal_authority.');
-  } catch (e) { console.error('seedTemporalAuthority:', e.message); }
-}
-
-async function seedRsiAgents() {
-  if (!supabase) return;
-  try {
-    for (const a of RSI_AGENT_REGISTRY) {
-      await supabase.from('rsi_agents').upsert([{ ...a, tools: a.tools || [] }], { onConflict: 'agent_id' });
-    }
-    console.log('Seeded rsi_agents:', RSI_AGENT_REGISTRY.length);
-  } catch (e) { console.error('seedRsiAgents:', e.message); }
-}
-
-async function seedRsiSources() {
-  if (!supabase) return;
-  try {
-    for (const s of RSI_SOURCES) {
-      await supabase.from('rsi_sources').upsert([s], { onConflict: 'source_name' });
-    }
-    console.log('Seeded rsi_sources:', RSI_SOURCES.length);
-  } catch (e) { console.error('seedRsiSources:', e.message); }
-}
-
-async function seedRsiWave1() {
-  await seedTemporalAuthority();
-  await seedRsiAgents();
-  await seedRsiSources();
-}
-
 // ===== RSI BRAIN WAVE 1 — 100-AGENT LEGAL BRAIN SEEDS =====
 
 const RSI_DOMAINS = [
