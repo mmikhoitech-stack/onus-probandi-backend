@@ -1,10 +1,24 @@
 {
   "name": "onus-probandi-backend",
   "version": "1.0.0",
-  "description": "Master Backend for Onus Probandi, Ludus, and CreditRehab",
+  "description": "Master Backend for Onus Probandi, Ludus, and CreditRehab — legal AI verification, 11-judge audit gate, RSI Wave 1 legal brain, Magic Flow Engine, and drafting pipeline for South African practice.",
   "main": "server.js",
+  "type": "commonjs",
+  "private": true,
+  "author": "Onus Probandi",
+  "license": "UNLICENSED",
+  "homepage": "https://onusprobandi.guru",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mmikhoitech-stack/onus-probandi-backend.git"
+  },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "check": "node --check server.js",
+    "ingest": "node ingest.js",
+    "seed": "node -e \"require('dotenv').config(); const s=require('./server.js'); console.log('Seed via POST /api/admin/seed-all with x-admin-secret header')\"",
+    "postinstall": "echo 'Onus Probandi backend installed. Run npm start to boot on PORT=10000.'"
   },
   "dependencies": {
     "@react-email/render": "^1.0.0",
@@ -22,7 +36,20 @@
     "resend": "^3.2.0",
     "xlsx": "^0.18.5"
   },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  },
   "engines": {
-    "node": ">=20.0.0"
-  }
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "os": [
+    "linux",
+    "darwin",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ]
 }
