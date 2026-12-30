@@ -732,8 +732,11 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'onus-probandi-backend',
-    version: '3.1.4',
+    version: '3.2.0',
     products: ['onus_probandi', 'ludus', 'creditrehab'],
+    rsi_wave: 1,
+    rsi_agents_total: 100,
+    rsi_agents_active: 10,
     routes: [
       '/api/onus/audit', '/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations',
       '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
@@ -751,6 +754,10 @@ app.get('/', (req, res) => {
       '/api/deviation/search', '/api/deviation/:citation', '/api/inbox/messages',
       '/api/users/signup', '/api/users/me', '/api/users/audits', '/api/users/upgrade', '/api/users/profession', '/api/fluency/level',
       '/api/memory', '/api/rsi/proposals', '/api/rsi/proposals/:id/approve',
+      '/api/rsi/sources', '/api/rsi/sources/:name/sync',
+      '/api/rsi/ingest', '/api/rsi/ingest/status',
+      '/api/rsi/agents', '/api/rsi/agents/:agent_id', '/api/rsi/agents/:agent_id/run',
+      '/api/rsi/domains', '/api/rsi/temporal', '/api/rsi/constitution-sections',
       '/api/agents', '/api/agents/run', '/api/agents/runs/:matter_id',
       '/api/professions', '/api/professions/:slug', '/api/ludus/simulations', '/api/ludus/run',
       '/api/creditrehab/disputes', '/api/creditrehab/generate-letter',
