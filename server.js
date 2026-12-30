@@ -342,6 +342,213 @@ async function seedAgents() {
   } catch (e) { console.error('Agent seed:', e.message); }
 }
 
+// ===== RSI BRAIN WAVE 1 — 100-AGENT LEGAL BRAIN SEEDS =====
+
+const RSI_DOMAINS = [
+  { domain: 'Civil procedure', count: 8878 }, { domain: 'Criminal law', count: 5773 }, { domain: 'Civil law', count: 4243 },
+  { domain: 'Delict', count: 3887 }, { domain: 'Administrative law', count: 3387 }, { domain: 'Labour law', count: 2733 },
+  { domain: 'Contract law', count: 2558 }, { domain: 'Criminal procedure', count: 2542 }, { domain: 'Evidence', count: 2329 },
+  { domain: 'Constitutional law', count: 2036 }, { domain: 'Company law', count: 1840 }, { domain: 'Family law', count: 1479 },
+  { domain: 'Land law', count: 1296 }, { domain: 'Property law', count: 1176 }, { domain: 'Appellate practice', count: 985 },
+  { domain: 'Costs', count: 763 }, { domain: 'Municipal law', count: 643 }, { domain: 'Consumer law', count: 546 },
+  { domain: 'Tax law', count: 460 }, { domain: 'Legal profession', count: 437 }, { domain: 'Arbitration', count: 416 },
+  { domain: 'Competition law', count: 370 }, { domain: 'Contract', count: 359 }, { domain: 'Succession law', count: 335 },
+  { domain: 'Commercial law', count: 330 }, { domain: 'Trust law', count: 328 }, { domain: 'Insurance law', count: 327 },
+  { domain: 'Intellectual property law', count: 301 }, { domain: 'Procurement law', count: 283 }, { domain: 'Road traffic law', count: 282 },
+  { domain: 'Employment law', count: 203 }, { domain: 'Immigration law', count: 189 }, { domain: 'Damages', count: 176 },
+  { domain: 'Banking law', count: 170 }, { domain: 'Environmental law', count: 161 }, { domain: 'Customs law', count: 157 },
+  { domain: 'Judicial review', count: 153 }, { domain: 'Election law', count: 142 }, { domain: 'Customary law', count: 141 },
+  { domain: 'Probate law', count: 133 }, { domain: 'Construction law', count: 130 }, { domain: 'Mining law', count: 127 },
+  { domain: 'Health law', count: 111 }, { domain: 'Human rights', count: 103 }, { domain: 'Maritime law', count: 97 },
+  { domain: 'Education law', count: 89 }, { domain: 'Prison law', count: 85 }, { domain: 'Jurisdiction', count: 84 },
+  { domain: 'Conflict of laws', count: 51 }, { domain: 'Water law', count: 51 }, { domain: 'International law', count: 49 },
+  { domain: 'Tort', count: 37 }, { domain: 'Telecommunications law', count: 28 }, { domain: 'Media law', count: 26 },
+  { domain: 'Trade marks', count: 24 }, { domain: 'Rule 42(1)', count: 23 }, { domain: 'ESTA', count: 15 },
+  { domain: 'Patent law', count: 2 }, { domain: "Children's Law", count: 1 }, { domain: 'POCA (chapter 5)', count: 1 },
+  { domain: 'Public Service Act s17(3)(a)(i) and (b)', count: 1 }
+];
+
+const RSI_TEMPORAL_ERAS = [
+  { era_code: 'ROMAN_DUTCH', era_name: 'Roman-Dutch', year_from: 1652, year_to: 1799, binding_status: 'historical', notes: 'Historical authority only — binding only where received into SA law' },
+  { era_code: 'BRITISH_COLONIAL', era_name: 'British Colonial', year_from: 1800, year_to: 1909, binding_status: 'historical', notes: 'Colonial reception — binding only where surviving' },
+  { era_code: 'UNION_1910', era_name: 'Union of South Africa', year_from: 1910, year_to: 1960, binding_status: 'historical', notes: 'Repealed/amended unless surviving' },
+  { era_code: 'REPUBLIC_1961', era_name: 'Republic of South Africa', year_from: 1961, year_to: 1993, binding_status: 'historical', notes: 'Historical statute — check repeal/amendment' },
+  { era_code: 'POST_CONSTITUTION_1994', era_name: 'Post-Constitution', year_from: 1994, year_to: 1995, binding_status: 'full_authority', notes: 'Subject to Constitution supremacy' },
+  { era_code: 'FULL_AUTHORITY_1996_2027', era_name: 'Full Authority', year_from: 1996, year_to: 2027, binding_status: 'full_authority', notes: 'Full authority — s 36 limitation where relevant' },
+  { era_code: 'PROPOSED_FUTURE', era_name: 'Proposed Future', year_from: 2028, year_to: 2100, binding_status: 'proposed', notes: 'Bills, draft legislation — not yet law' }
+];
+
+const RSI_AGENT_REGISTRY = [
+  // Tier 1 — Corpus Ingestion (20)
+  { agent_id: 'statute-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
+  { agent_id: 'statute-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
+  { agent_id: 'statute-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
+  { agent_id: 'statute-ingest-4', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
+  { agent_id: 'case-law-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 1, status: 'active' },
+  { agent_id: 'case-law-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 1, status: 'active' },
+  { agent_id: 'case-law-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 1, status: 'active' },
+  { agent_id: 'case-law-ingest-4', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 2, status: 'pending' },
+  { agent_id: 'case-law-ingest-5', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 2, status: 'pending' },
+  { agent_id: 'case-law-ingest-6', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 2, status: 'pending' },
+  { agent_id: 'roman-dutch-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Roman-Dutch ingestion', wave: 5, status: 'pending' },
+  { agent_id: 'roman-dutch-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Roman-Dutch ingestion', wave: 5, status: 'pending' },
+  { agent_id: 'roman-dutch-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Roman-Dutch ingestion', wave: 5, status: 'pending' },
+  { agent_id: 'secondary-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
+  { agent_id: 'secondary-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
+  { agent_id: 'secondary-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
+  { agent_id: 'secondary-ingest-4', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
+  { agent_id: 'rules-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
+  { agent_id: 'rules-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
+  { agent_id: 'rules-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
+  // Tier 2 — Canonicalisation (15)
+  { agent_id: 'citation-canon-1', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
+  { agent_id: 'citation-canon-2', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
+  { agent_id: 'citation-canon-3', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
+  { agent_id: 'citation-canon-4', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'section-canon-1', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'section-canon-2', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'section-canon-3', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'section-canon-4', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'casename-canon-1', tier: 2, tier_name: 'Canonicalisation', role: 'Case name canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'casename-canon-2', tier: 2, tier_name: 'Canonicalisation', role: 'Case name canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'casename-canon-3', tier: 2, tier_name: 'Canonicalisation', role: 'Case name canonicaliser', wave: 2, status: 'pending' },
+  { agent_id: 'historical-map-1', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
+  { agent_id: 'historical-map-2', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
+  { agent_id: 'historical-map-3', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
+  { agent_id: 'historical-map-4', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
+  // Tier 3 — Test Instrument (15)
+  { agent_id: 'test-extract-1', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
+  { agent_id: 'test-extract-2', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
+  { agent_id: 'test-extract-3', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
+  { agent_id: 'test-extract-4', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
+  { agent_id: 'test-extract-5', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
+  { agent_id: 'test-validate-1', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
+  { agent_id: 'test-validate-2', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
+  { agent_id: 'test-validate-3', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
+  { agent_id: 'test-validate-4', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
+  { agent_id: 'test-version-1', tier: 3, tier_name: 'Test Instrument', role: 'Test versioning', wave: 3, status: 'pending' },
+  { agent_id: 'test-version-2', tier: 3, tier_name: 'Test Instrument', role: 'Test versioning', wave: 3, status: 'pending' },
+  { agent_id: 'test-version-3', tier: 3, tier_name: 'Test Instrument', role: 'Test versioning', wave: 3, status: 'pending' },
+  { agent_id: 'test-cross-1', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
+  { agent_id: 'test-cross-2', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
+  { agent_id: 'test-cross-3', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
+  // Tier 4 — Deviation & Overruling (10)
+  { agent_id: 'overruling-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
+  { agent_id: 'overruling-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
+  { agent_id: 'overruling-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
+  { agent_id: 'overruling-4', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
+  { agent_id: 'implicit-deviation-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Implicit deviation detector', wave: 4, status: 'pending' },
+  { agent_id: 'implicit-deviation-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Implicit deviation detector', wave: 4, status: 'pending' },
+  { agent_id: 'implicit-deviation-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Implicit deviation detector', wave: 4, status: 'pending' },
+  { agent_id: 'statute-amend-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
+  { agent_id: 'statute-amend-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
+  { agent_id: 'statute-amend-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
+  // Tier 5 — Constitutional & International (10)
+  { agent_id: 'const-section-1', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
+  { agent_id: 'const-section-2', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
+  { agent_id: 'const-section-3', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
+  { agent_id: 'const-section-4', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
+  { agent_id: 'const-section-5', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
+  { agent_id: 'intl-law-1', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
+  { agent_id: 'intl-law-2', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
+  { agent_id: 'intl-law-3', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
+  { agent_id: 'intl-law-4', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
+  { agent_id: 'intl-law-5', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
+  // Tier 6 — Future-Law & Guidance (10)
+  { agent_id: 'trend-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
+  { agent_id: 'trend-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
+  { agent_id: 'trend-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
+  { agent_id: 'trend-4', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
+  { agent_id: 'reform-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Reform tracker', wave: 6, status: 'pending' },
+  { agent_id: 'reform-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Reform tracker', wave: 6, status: 'pending' },
+  { agent_id: 'reform-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Reform tracker', wave: 6, status: 'pending' },
+  { agent_id: 'guidance-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
+  { agent_id: 'guidance-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
+  { agent_id: 'guidance-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
+  // Tier 7 — RSI Supervision & Quality (20)
+  { agent_id: 'hallucination-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 1, status: 'active' },
+  { agent_id: 'hallucination-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 1, status: 'active' },
+  { agent_id: 'hallucination-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 2, status: 'pending' },
+  { agent_id: 'hallucination-4', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 2, status: 'pending' },
+  { agent_id: 'hallucination-5', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 2, status: 'pending' },
+  { agent_id: 'fail-closed-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 1, status: 'active' },
+  { agent_id: 'fail-closed-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 1, status: 'active' },
+  { agent_id: 'fail-closed-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 2, status: 'pending' },
+  { agent_id: 'fail-closed-4', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 2, status: 'pending' },
+  { agent_id: 'fail-closed-5', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 2, status: 'pending' },
+  { agent_id: 'source-attr-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 1, status: 'active' },
+  { agent_id: 'source-attr-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 1, status: 'active' },
+  { agent_id: 'source-attr-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 2, status: 'pending' },
+  { agent_id: 'source-attr-4', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 2, status: 'pending' },
+  { agent_id: 'reindex-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Re-index trigger', wave: 4, status: 'pending' },
+  { agent_id: 'reindex-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Re-index trigger', wave: 4, status: 'pending' },
+  { agent_id: 'reindex-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Re-index trigger', wave: 4, status: 'pending' },
+  { agent_id: 'correction-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 1, status: 'active' },
+  { agent_id: 'correction-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 1, status: 'active' },
+  { agent_id: 'correction-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 2, status: 'pending' }
+];
+
+const RSI_SOURCES = [
+  // Tier A — Public domain / open access (ingest allowed)
+  { source_name: 'SAFLII', source_url: 'https://www.saflii.org/', source_type: 'judgments+legislation+journals', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'SAFLII open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE', temporal_year_from: 1877, temporal_year_to: 2027, ingest_allowed: true },
+  { source_name: 'LawLibrary.org.za', source_url: 'https://lawlibrary.org.za/taxonomy/', source_type: 'judgments+legislation+journals+curated', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE+GUIDANCE', temporal_year_from: 1652, temporal_year_to: 2027, ingest_allowed: true },
+  { source_name: 'Constitutional Court of SA', source_url: 'https://www.concourt.org.za/', source_type: 'judgments', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Court website — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
+  { source_name: 'SA Government Gazette', source_url: 'https://www.gov.za/documents', source_type: 'gazette+acts+bills', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Government publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
+  { source_name: 'Parliament of SA', source_url: 'https://www.parliament.gov.za/', source_type: 'bills+acts+submissions', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Parliament publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW+PROPOSED_FUTURE', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
+  // Tier B — Licensed (ingest NOT allowed unless licensed)
+  { source_name: 'De Rebus', source_url: 'https://www.derebus.org.za/', source_type: 'articles+commentary', source_tier: 'B', licence_status: 'open_web', licence_notes: 'Open web access — not for model training unless terms permit', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: false },
+  { source_name: 'Juta', source_url: 'https://www.jutalaw.co.za/', source_type: 'law_reports+journals+textbooks', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription; do not ingest without licence', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
+  { source_name: 'LexisNexis South Africa', source_url: 'https://www.lexisnexis.co.za/', source_type: 'law_reports+commentary', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
+  { source_name: 'SABINET', source_url: 'https://www.sabinet.co.za/', source_type: 'journals+law_reports', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1961, temporal_year_to: 2027, ingest_allowed: false },
+  // Tier C — Open academic journals
+  { source_name: 'SAFLII Open Access Journals', source_url: 'https://www.saflii.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
+  { source_name: 'SciELO South Africa', source_url: 'https://scielo.org.za/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 2000, temporal_year_to: 2027, ingest_allowed: true },
+  { source_name: 'AJOL', source_url: 'https://www.ajol.info/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
+  { source_name: 'DOAJ', source_url: 'https://doaj.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'INT', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
+  // Tier D — Historical Roman-Dutch / British colonial
+  { source_name: 'Internet Archive', source_url: 'https://archive.org/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'ZA+NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
+  { source_name: 'Google Books — Roman-Dutch', source_url: 'https://books.google.com/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
+  { source_name: 'SAFLII Historical', source_url: 'https://www.saflii.org/', source_type: 'historical_judgments', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical judgments — may ingest', jurisdiction: 'ZA', authority_class: 'HISTORICAL', temporal_year_from: 1877, temporal_year_to: 1960, ingest_allowed: true }
+];
+
+// ===== RSI SEED FUNCTIONS =====
+
+async function seedTemporalAuthority() {
+  if (!supabase) return;
+  try {
+    for (const e of RSI_TEMPORAL_ERAS) {
+      await supabase.from('temporal_authority').upsert([e], { onConflict: 'era_code' });
+    }
+    console.log('Seeded temporal_authority:', RSI_TEMPORAL_ERAS.length);
+  } catch (e) { console.error('seedTemporalAuthority:', e.message); }
+}
+
+async function seedRsiAgents() {
+  if (!supabase) return;
+  try {
+    for (const a of RSI_AGENT_REGISTRY) {
+      await supabase.from('rsi_agents').upsert([{ ...a, tools: a.tools || [] }], { onConflict: 'agent_id' });
+    }
+    console.log('Seeded rsi_agents:', RSI_AGENT_REGISTRY.length);
+  } catch (e) { console.error('seedRsiAgents:', e.message); }
+}
+
+async function seedRsiSources() {
+  if (!supabase) return;
+  try {
+    for (const s of RSI_SOURCES) {
+      await supabase.from('rsi_sources').upsert([s], { onConflict: 'source_name' });
+    }
+    console.log('Seeded rsi_sources:', RSI_SOURCES.length);
+  } catch (e) { console.error('seedRsiSources:', e.message); }
+}
+
+async function seedRsiWave1() {
+  await seedTemporalAuthority();
+  await seedRsiAgents();
+  await seedRsiSources();
+}
+
 // ===== 11-JUDGE GATE =====
 const JUDGE_MANDATES = [
   { id: 1, mandate: 'Citation & Existence' }, { id: 2, mandate: 'Paragraph & Quotation' }, { id: 3, mandate: 'Test Application' },
