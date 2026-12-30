@@ -99,11 +99,23 @@ async function ensureTables() {
     `create table if not exists secure_emails (id uuid primary key default gen_random_uuid(), from_email text, to_email text, subject text, body text, direction text, created_at timestamptz default now());`,
     `alter table if exists judicial_error add column if not exists test_applied text;`,
     `alter table if exists judgments add column if not exists authority_level text default 'UNCLASSIFIED';`,
-    `alter table if exists judgments add column if not exists source_type text;`
+    `alter table if exists judgments add column if not exists source_type text;`,
+
+    // ===== RSI BRAIN WAVE 1 TABLES =====
+    `create table if not exists rsi_agents (id uuid primary key default gen_random_uuid(), agent_id text unique, tier int, tier_name text, role text, wave int, status text default 'pending', tools text[], created_at timestamptz default now());`,
+    `create table if not exists rsi_ingest_queue (id uuid primary key default gen_random_uuid(), source_type text, source_url text, source_isbn text, source_name text, domain text, temporal_year int, temporal_era text, temporal_binding text, licence_status text, licence_notes text, anchor_paragraph text, anchor_section text, anchor_page text, agent_id text, verification_status text default 'queued', verification_reasons jsonb, proposal_id uuid, user_id uuid, matter_id uuid, created_at timestamptz default now(), verified_at timestamptz);`,
+    `create table if not exists temporal_authority (id uuid primary key default gen_random_uuid(), era_code text unique, era_name text, year_from int, year_to int, binding_status text, notes text);`,
+    `create table if not exists constitution_sections (id uuid primary key default gen_random_uuid(), section text unique, title text, limitation_applicable boolean default true, limitation_notes text, case_law_refs jsonb, created_at timestamptz default now());`,
+    `create table if not exists rsi_sources (id uuid primary key default gen_random_uuid(), source_name text unique, source_url text, source_type text, source_tier text, licence_status text, licence_notes text, jurisdiction text default 'ZA', authority_class text, temporal_year_from int, temporal_year_to int, ingest_allowed boolean default false, last_sync_at timestamptz, is_active boolean default true, created_at timestamptz default now());`,
+
+    // ===== RSI SAFLII SOURCES EXTENSIONS =====
+    `alter table if exists saflii_sources add column if not exists temporal_year int;`,
+    `alter table if exists saflii_sources add column if not exists temporal_era text;`,
+    `alter table if exists saflii_sources add column if not exists licence_status text default 'unknown';`,
+    `alter table if exists saflii_sources add column if not exists is_public_domain boolean default false;`
   ];
   for (const sql of ddl) { try { await supabase.rpc('exec_sql', { sql }); } catch (e) {} }
 }
-
 // ===== HELPERS =====
 const callDeepSeek = async (systemPrompt, userPrompt) => {
   const response = await fetch('https://api.deepseek.com/chat/completions', {
