@@ -594,7 +594,6 @@ const RSI_AGENT_REGISTRY = [
   { agent_id: 'correction-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 1, status: 'active' },
   { agent_id: 'correction-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 2, status: 'pending' }
 ];
-
 const RSI_SOURCES = [
   // Tier A — Public domain / open access (ingest allowed)
   { source_name: 'SAFLII', source_url: 'https://www.saflii.org/', source_type: 'judgments+legislation+journals', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'SAFLII open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE', temporal_year_from: 1877, temporal_year_to: 2027, ingest_allowed: true },
