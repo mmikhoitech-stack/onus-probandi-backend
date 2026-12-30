@@ -1829,8 +1829,64 @@ app.get('/api/admin/dev-records', requireAdmin, async (req, res) => { try { cons
 app.get('/api/admin/metrics', requireAdmin, async (req, res) => { try { const u = await supabase.from('users').select('id', { count: 'exact', head: true }); const m = await supabase.from('matters').select('id', { count: 'exact', head: true }); const a = await supabase.from('user_audits').select('id', { count: 'exact', head: true }); res.json({ status: 'success', metrics: { users: u.count || 0, matters: m.count || 0, audits: a.count || 0 } }); } catch (e) { res.status(500).json({ error: 'metrics failed', details: e.message }); } });
 app.get('/api/admin/command-center', requireAdmin, async (req, res) => { try { const u = await supabase.from('users').select('id', { count: 'exact', head: true }); const m = await supabase.from('matters').select('id', { count: 'exact', head: true }); const a = await supabase.from('user_audits').select('id', { count: 'exact', head: true }); const j = await supabase.from('judgments').select('id', { count: 'exact', head: true }); res.json({ status: 'success', command_center: { users: u.count || 0, matters: m.count || 0, audits: a.count || 0, judgments: j.count || 0 } }); } catch (e) { res.status(500).json({ error: 'command center failed', details: e.message }); } });
 app.get('/api/admin/audit-logs', requireAdmin, async (req, res) => { try { const { limit = 200 } = req.query; const { data, error } = await supabase.from('matter_audit_log').select('*').order('created_at', { ascending: false }).limit(parseInt(limit)); if (error) throw error; res.json({ status: 'success', count: (data || []).length, logs: data || [] }); } catch (e) { res.status(500).json({ error: 'audit logs failed', details: e.message }); } });
-app.post('/api/admin/seed-all', requireAdmin, async (req, res) => { try { await seedWessels(); await seedWesselsAnchors(); await seedDeviation(); await seedAgents(); res.json({ status: 'success', message: 'Seeds executed.' }); } catch (e) { res.status(500).json({ error: 'seed all failed', details: e.message }); } });
+app.post('/api/admin/seed-all', requireAdmin, async (req, res) => { try { await seedWessels(); await seedWesselsAnchors(); await seedDeviation(); await seedAgents(); await seedRsiWave1(); res.json({ status: 'success', message: 'Seeds executed.', seeded: ['wessels', 'wessels_anchors', 'deviation', 'agents', 'rsi_wave1'] }); } catch (e) { res.status(500).json({ error: 'seed all failed', details: e.message }); } });
 app.post('/api/admin/seed-professions', requireAdmin, async (req, res) => { try { const defaultProfessions = [ { slug: 'lawyer', name: 'Lawyer / Attorney', category: 'legal', chamber_label: 'Lawyer Office', study_label: 'Study Desk' }, { slug: 'advocate', name: 'Advocate', category: 'legal', chamber_label: 'Advocate Chambers', study_label: 'Chambers Desk' }, { slug: 'judge', name: 'Judge', category: 'legal', chamber_label: 'Judge Chambers', study_label: 'Bench' }, { slug: 'magistrate', name: 'Magistrate', category: 'legal', chamber_label: 'Magistrate Chambers', study_label: 'Bench' }, { slug: 'prosecutor', name: 'Prosecutor', category: 'legal', chamber_label: 'Prosecutor Office', study_label: 'Study Desk' }, { slug: 'legal-researcher', name: 'Legal Researcher', category: 'legal', chamber_label: 'Research Office', study_label: 'Study Desk' }, { slug: 'law-student', name: 'Law Student', category: 'legal', chamber_label: 'Study Desk', study_label: 'Study Desk' }, { slug: 'paralegal', name: 'Paralegal', category: 'legal', chamber_label: 'Paralegal Office', study_label: 'Study Desk' }, { slug: 'conveyancer', name: 'Conveyancer', category: 'legal', chamber_label: 'Conveyancer Office', study_label: 'Study Desk' }, { slug: 'notary', name: 'Notary', category: 'legal', chamber_label: 'Notary Office', study_label: 'Study Desk' } ]; await supabase.from('professions').upsert(defaultProfessions, { onConflict: 'slug' }); res.json({ status: 'success', seeded: defaultProfessions.length }); } catch (e) { res.status(500).json({ error: 'seed professions failed', details: e.message }); } });
+
+// ===== RSI ROUTES (added — were listed in root routes[] but missing from code) =====
+app.get('/api/rsi/sources', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('rsi_sources').select('*').eq('is_active', true).order('source_name');
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, sources: data || [] });
+  } catch (e) { res.status(500).json({ error: 'rsi sources failed', details: e.message }); }
+});
+app.post('/api/rsi/sources/:name/sync', requireAdmin, async (req, res) => {
+  res.status(501).json({ error: 'rsi source sync not implemented — manual ingest only', source: req.params.name });
+});
+app.post('/api/rsi/ingest', async (req, res) => {
+  try {
+    const gate = await queueRsiIngestFact(req.body || {}, req.user, req.body?.matter_id);
+    res.json({ status: gate.pass ? 'success' : 'rejected', gate });
+  } catch (e) { res.status(500).json({ error: 'rsi ingest failed', details: e.message }); }
+});
+app.get('/api/rsi/ingest/status', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('rsi_ingest_queue').select('*').order('created_at', { ascending: false }).limit(100);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, queue: data || [] });
+  } catch (e) { res.status(500).json({ error: 'rsi ingest status failed', details: e.message }); }
+});
+app.get('/api/rsi/agents', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('rsi_agents').select('*').order('tier').order('agent_id');
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, agents: data || [] });
+  } catch (e) { res.status(500).json({ error: 'rsi agents failed', details: e.message }); }
+});
+app.get('/api/rsi/agents/:agent_id', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('rsi_agents').select('*').eq('agent_id', req.params.agent_id).maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ error: 'RSI agent not found' });
+    res.json({ status: 'success', agent: data });
+  } catch (e) { res.status(500).json({ error: 'rsi agent failed', details: e.message }); }
+});
+app.post('/api/rsi/agents/:agent_id/run', requireAuth, async (req, res) => {
+  res.status(501).json({ error: 'rsi agent run not implemented — use /api/agents/run for the 6 core agents', agent_id: req.params.agent_id });
+});
+app.get('/api/rsi/domains', (req, res) => {
+  res.json({ status: 'success', count: RSI_DOMAINS.length, domains: RSI_DOMAINS });
+});
+app.get('/api/rsi/temporal', (req, res) => {
+  res.json({ status: 'success', count: RSI_TEMPORAL_ERAS.length, eras: RSI_TEMPORAL_ERAS });
+});
+app.get('/api/rsi/constitution-sections', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('constitution_sections').select('*').order('section');
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, sections: data || [] });
+  } catch (e) { res.status(500).json({ error: 'constitution sections failed', details: e.message }); }
+});
 
 // ===== COMMS =====
 app.post('/api/send-email', async (req, res) => { try { const { to_email, subject, body } = req.body; if (!to_email || !body) return res.status(400).json({ error: 'to_email and body required' }); if (!resend) return res.status(400).json({ error: 'Resend not configured' }); const result = await resend.emails.send({ from: 'Onus Probandi <support@onusprobandi.guru>', to: to_email, subject: subject || 'Onus Probandi Message', text: body }); res.json({ status: 'success', sent: true, result }); } catch (e) { res.status(500).json({ error: 'send-email failed', details: e.message }); } });
@@ -1839,13 +1895,29 @@ app.post('/api/integrations/teams', async (req, res) => { try { res.json({ statu
 app.post('/api/integrations/slack', async (req, res) => { try { res.json({ status: 'success', received: true, event: req.body?.event || null }); } catch (e) { res.status(500).json({ error: 'slack failed', details: e.message }); } });
 
 // ===== BOOT =====
-ensureTables().then(async () => {
-  await seedWessels();
-  await seedWesselsAnchors();
-  await seedDeviation();
-  await seedAgents();
-  app.listen(port, () => { console.log(`onus-probandi-backend v3.1.4 LIVE on port ${port}`); });
-}).catch(err => {
-  console.error('Boot warning:', err.message);
-  app.listen(port, () => { console.log(`onus-probandi-backend v3.1.4 LIVE on port ${port} (with warning)`); });
+// Bind port FIRST so Render's port scanner sees it immediately (no more "Port scan timeout" warning).
+app.listen(port, () => {
+  console.log(`onus-probandi-backend v3.1.4 LIVE on port ${port}`);
 });
+
+// Then run seeding in the background — never blocks the port binding.
+(async () => {
+  try {
+    await ensureTables();
+    await seedWessels();
+    await seedWesselsAnchors();
+    await seedDeviation();
+    await seedAgents();
+    // RSI Wave 1 — only seed if rsi_agents table is empty (safe every boot)
+    const { count: rsiAgentCount } = await supabase.from('rsi_agents').select('*', { count: 'exact', head: true });
+    if (!rsiAgentCount || rsiAgentCount === 0) {
+      await seedRsiWave1();
+      console.log('RSI Wave 1 seeded on boot (100 agents + 15 sources + 7 temporal eras).');
+    } else {
+      console.log(`RSI Wave 1 already seeded (${rsiAgentCount} agents present).`);
+    }
+    console.log('Background seeding complete.');
+  } catch (err) {
+    console.error('Background seeding warning:', err.message);
+  }
+})();
