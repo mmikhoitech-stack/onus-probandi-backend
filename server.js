@@ -1593,9 +1593,9 @@ Every test_map item must use exactly the keys: element, authority, evidence. Do 
 });
 
 // ===== ADVOCATE — BRIEFS LIST (Inbox chamber surface) =====
-// Added: the GET route the Advocate Inbox fetches. Without this the Inbox is empty
-// and briefs created by POST /api/advocate/briefs never appear.
-// Admin (x-admin-secret or admin JWT) sees ALL briefs; non-admin sees only their own.
+// Added: the GET route the Advocate Inbox fetches.
+// Admin (x-admin-secret OR admin JWT with app_metadata.role='admin' OR admin email) sees ALL briefs.
+// Non-admin sees only their own briefs.
 app.get('/api/advocate/briefs', requireAuth, async (req, res) => {
   try {
     let q = supabase.from('advocate_briefs')
@@ -1605,9 +1605,16 @@ app.get('/api/advocate/briefs', requireAuth, async (req, res) => {
     if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
     if (req.query.status) q = q.eq('status', req.query.status);
 
-    // Admin sees all briefs (including user_id: null rows created by admin/secret calls).
-    // Non-admin sees only their own briefs.
-    const isAdmin = (req.user?.role === 'admin') || (req.user?.email === 'admin@onusprobandi.guru');
+    // Admin check — covers all three admin paths:
+    // 1. x-admin-secret → req.user.role === 'admin' (set by requireAuth)
+    // 2. Supabase JWT for admin email → req.user.app_metadata.role === 'admin'
+    // 3. Email whitelist → ADMIN_EMAILS
+    const userEmail = (req.user?.email || '').toLowerCase();
+    const appRole = req.user?.app_metadata?.role || req.user?.user_metadata?.role || null;
+    const isAdmin = (req.user?.role === 'admin')
+      || (appRole === 'admin')
+      || (Array.isArray(ADMIN_EMAILS) && ADMIN_EMAILS.includes(userEmail));
+
     if (!isAdmin && req.user?.id) {
       q = q.eq('user_id', req.user.id);
     }
@@ -1616,6 +1623,47 @@ app.get('/api/advocate/briefs', requireAuth, async (req, res) => {
     if (error) throw error;
     res.json({ status: 'success', count: (data || []).length, briefs: data || [] });
   } catch (e) { res.status(500).json({ error: 'briefs list failed', details: e.message }); }
+});
+
+// ===== ADVOCATE CHAMBER — MISSING READ ROUTES (additive) =====
+// These routes were 404 in the live chamber. Cabinet Drafts, Cabinet CoJudge Reviews,
+// and Library Test Instruments surfaces were calling them.
+
+// Cabinet — drafts list
+app.get('/api/matter-drafts', requireAuth, async (req, res) => {
+  try {
+    let q = supabase.from('matter_drafts')
+      .select('id, matter_id, title, content, instruction_used, created_at, updated_at')
+      .order('updated_at', { ascending: false }).limit(100);
+    if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, drafts: data || [] });
+  } catch (e) { res.status(500).json({ error: 'drafts list failed', details: e.message }); }
+});
+
+// Cabinet — CoJudge reviews
+app.get('/api/onus/cojudge-reviews', requireAuth, async (req, res) => {
+  try {
+    let q = supabase.from('cojudge_full_bench_reviews')
+      .select('id, matter_id, overall_verdict, created_at')
+      .order('created_at', { ascending: false }).limit(50);
+    if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, reviews: data || [] });
+  } catch (e) { res.status(500).json({ error: 'cojudge reviews failed', details: e.message }); }
+});
+
+// Library — test instruments
+app.get('/api/onus/test-instruments', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('test_instruments')
+      .select('id, name, version, validity_status, provenance, created_at')
+      .order('name').limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, test_instruments: data || [] });
+  } catch (e) { res.status(500).json({ error: 'test instruments failed', details: e.message }); }
 });
 
 // ===== ADVOCATE — OPPOSITION RISK (Prompt 12 critical route) =====
