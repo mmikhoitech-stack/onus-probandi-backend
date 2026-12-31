@@ -641,9 +641,7 @@ async function seedRsiWave1() {
   await seedTemporalAuthority();
   await seedRsiAgents();
   await seedRsiSources();
-}
-
-// ===== 11-JUDGE GATE =====
+}// ===== 11-JUDGE GATE =====
 const JUDGE_MANDATES = [
   { id: 1, mandate: 'Citation & Existence' }, { id: 2, mandate: 'Paragraph & Quotation' }, { id: 3, mandate: 'Test Application' },
   { id: 4, mandate: 'Authority & Hierarchy' }, { id: 5, mandate: 'Adverse Authority' }, { id: 6, mandate: 'Procedural & Condonation' },
@@ -736,6 +734,7 @@ app.get('/', (req, res) => {
       '/api/onus/speak-to-draft', '/api/onus/draft-sa-document', '/api/onus/word-action', '/api/onus/voice-audit', '/api/onus/redline',
       '/api/onus/certificate/pdf', '/api/onus/draft/pdf', '/api/judges/draft-judgment',
       '/api/admin/bulk-cases', '/api/admin/bulk-brain', '/api/admin/upload-brain', '/api/admin/deviation',
+      '/api/admin/bulk-upload/list', '/api/admin/saflii-sources', '/api/admin/ingest/logs',
       '/api/admin/users', '/api/admin/users/:id/plan', '/api/admin/dev-records', '/api/admin/metrics', '/api/admin/seed-all', '/api/admin/seed-professions',
       '/api/admin/command-center', '/api/admin/audit-logs',
       '/api/matters', '/api/matters/:id/documents', '/api/matters/:id/review',
@@ -757,7 +756,9 @@ app.get('/', (req, res) => {
       '/api/billing/checkout', '/api/billing/webhook', '/api/audit-trail'
     ]
   });
-});// ===== VERITY AUDIT + 11 JUDGES =====
+});
+
+// ===== VERITY AUDIT + 11 JUDGES =====
 
 // Canonicalise citation helper — defined here so it cannot be missing from TAXONOMY
 const canonicaliseCitation = (raw) => {
