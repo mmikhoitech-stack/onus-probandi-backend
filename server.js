@@ -1567,67 +1567,126 @@ app.post('/api/inbox/messages', async (req, res) => {
 app.get('/api/inbox/messages', async (req, res) => {
   try { const { data, error } = await supabase.from('inbox_messages').select('*').order('created_at', { ascending: false }).limit(100); if (error) throw error; res.json({ status: 'success', messages: data || [] }); } catch (e) { res.status(500).json({ error: 'inbox failed', details: e.message }); }
 });
+// ===== ADVOCATE CHAMBER — MISSING READ ROUTES (additive) =====
+// Cabinet Drafts, Cabinet CoJudge Reviews, Desk Matters, and Library Test Instruments surfaces.
 
-// ===== ADVOCATE — COUNSEL BRIEFS =====
-app.post('/api/advocate/briefs', async (req, res) => {
+// Cabinet — Drafts list
+app.get('/api/matter-drafts', requireAuth, async (req, res) => {
   try {
-    const { draft_text, matter_id, brief_type } = req.body;
-    if (!draft_text) return res.status(400).json({ error: 'draft_text required' });
-    const raw = await callDeepSeek(
-      `Generate a silk-style counsel brief. Output strict JSON only: {"facts":"","issues":[],"authorities":[],"test_map":[{"element":"<the legal test or requirement>","authority":"<the case or statute supporting the test>","evidence":"<what the applicant must show to satisfy the test>"}],"risks":[],"recommendation":"settle|issue|amend"}
-
-Every test_map item must use exactly the keys: element, authority, evidence. Do not use test, source, application, elements, evidence_required, or draft_gap.`,
-      `BRIEF TYPE: ${brief_type || 'silk-style'}\nDRAFT:\n${String(draft_text).substring(0, 40000)}`
-    );
-    const analysis = parseJsonLoose(raw);
-    const briefText = JSON.stringify(analysis);
-    const { data: brief, error } = await supabase
-      .from('advocate_briefs')
-      .insert([{ matter_id: matter_id || null, user_id: req.user?.id || null, brief_text: briefText, bundle_ref: null, status: 'open' }])
-      .select()
-      .single();
-    if (error) throw error;
-    if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'advocate', event_type: 'advocate_brief_created', source: 'app', details: { brief_id: brief?.id, brief_type } });
-    res.json({ status: 'success', protocol: 'counsel_brief', brief_id: brief?.id, brief, analysis });
-  } catch (e) { res.status(500).json({ error: 'counsel brief failed', details: e.message }); }
-});
-
-// ===== ADVOCATE — BRIEFS LIST (Inbox chamber surface) =====
-// Added: the GET route the Advocate Inbox fetches.
-// Admin (x-admin-secret OR admin JWT with app_metadata.role='admin' OR admin email) sees ALL briefs.
-// Non-admin sees only their own briefs.
-app.get('/api/advocate/briefs', requireAuth, async (req, res) => {
-  try {
-    let q = supabase.from('advocate_briefs')
-      .select('id, matter_id, user_id, brief_text, bundle_ref, status, created_at')
-      .order('created_at', { ascending: false })
+    let q = supabase.from('matter_drafts')
+      .select('id, matter_id, title, content, instruction_used, created_at, updated_at')
+      .order('updated_at', { ascending: false })
       .limit(100);
     if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
-    if (req.query.status) q = q.eq('status', req.query.status);
 
-    // Admin check — covers all three admin paths:
-    // 1. x-admin-secret → req.user.role === 'admin' (set by requireAuth)
-    // 2. Supabase JWT for admin email → req.user.app_metadata.role === 'admin'
-    // 3. Email whitelist → ADMIN_EMAILS
     const userEmail = (req.user?.email || '').toLowerCase();
     const appRole = req.user?.app_metadata?.role || req.user?.user_metadata?.role || null;
-    const isAdmin = (req.user?.role === 'admin')
-      || (appRole === 'admin')
-      || (Array.isArray(ADMIN_EMAILS) && ADMIN_EMAILS.includes(userEmail));
-
-    if (!isAdmin && req.user?.id) {
-      q = q.eq('user_id', req.user.id);
-    }
+    const isAdmin = (req.user?.role === 'admin') || (appRole === 'admin') || (Array.isArray(ADMIN_EMAILS) && ADMIN_EMAILS.includes(userEmail));
+    if (!isAdmin && req.user?.id) q = q.eq('user_id', req.user.id);
 
     const { data, error } = await q;
     if (error) throw error;
-    res.json({ status: 'success', count: (data || []).length, briefs: data || [] });
-  } catch (e) { res.status(500).json({ error: 'briefs list failed', details: e.message }); }
+    res.json({ status: 'success', count: (data || []).length, drafts: data || [] });
+  } catch (e) { res.status(500).json({ error: 'drafts list failed', details: e.message }); }
 });
 
-// ===== ADVOCATE CHAMBER — MISSING READ ROUTES (additive) =====
-// These routes were 404 in the live chamber. Cabinet Drafts, Cabinet CoJudge Reviews,
-// and Library Test Instruments surfaces were calling them.
+// Cabinet — CoJudge Full Bench Reviews list
+app.get('/api/onus/cojudge-reviews', requireAuth, async (req, res) => {
+  try {
+    let q = supabase.from('cojudge_full_bench_reviews')
+      .select('id, matter_id, profession, court_division, overall_verdict, created_at')
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, reviews: data || [] });
+  } catch (e) { res.status(500).json({ error: 'cojudge reviews failed', details: e.message }); }
+});
+
+// Library — Test Instruments list
+app.get('/api/onus/test-instruments', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('test_instruments')
+      .select('id, name, version, validity_status, provenance, created_at')
+      .order('name', { ascending: true })
+      .limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, test_instruments: data || [] });
+  } catch (e) { res.status(500).json({ error: 'test instruments failed', details: e.message }); }
+});
+
+// Desk — Matters list
+app.get('/api/matters', requireAuth, async (req, res) => {
+  try {
+    let q = supabase.from('matters')
+      .select('id, title, client_name, case_reference, status, court_level, court_division, judgment_reserved_date, created_at, updated_at')
+      .order('updated_at', { ascending: false })
+      .limit(100);
+    if (req.query.status) q = q.eq('status', req.query.status);
+
+    const userEmail = (req.user?.email || '').toLowerCase();
+    const appRole = req.user?.app_metadata?.role || req.user?.user_metadata?.role || null;
+    const isAdmin = (req.user?.role === 'admin') || (appRole === 'admin') || (Array.isArray(ADMIN_EMAILS) && ADMIN_EMAILS.includes(userEmail));
+    if (!isAdmin && req.user?.id) q = q.eq('user_id', req.user.id);
+
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, matters: data || [] });
+  } catch (e) { res.status(500).json({ error: 'matters list failed', details: e.message }); }
+});
+
+// Cabinet — Documents for a matter
+app.get('/api/matters/:id/documents', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('matter_documents')
+      .select('id, matter_id, file_name, file_url, document_type, uploaded_at')
+      .eq('matter_id', req.params.id)
+      .order('uploaded_at', { ascending: false });
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, documents: data || [] });
+  } catch (e) { res.status(500).json({ error: 'documents list failed', details: e.message }); }
+});
+
+// Cabinet — Audit Trail
+app.get('/api/audit-trail', requireAuth, async (req, res) => {
+  try {
+    let q = supabase.from('matter_audit_log')
+      .select('id, matter_id, user_id, action, details, created_at')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, entries: data || [] });
+  } catch (e) { res.status(500).json({ error: 'audit trail failed', details: e.message }); }
+});
+
+// Desk — Court Events
+app.get('/api/court/events', requireAuth, async (req, res) => {
+  try {
+    let q = supabase.from('court_events')
+      .select('id, matter_id, event_type, event_date, details, created_at')
+      .order('event_date', { ascending: true })
+      .limit(100);
+    if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, events: data || [] });
+  } catch (e) { res.status(500).json({ error: 'court events failed', details: e.message }); }
+});
+
+// Tools — Profession Tools
+app.get('/api/professions/:slug/tools', requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('profession_tools')
+      .select('tool_slug, tool_name, tool_description, tool_endpoint, is_active')
+      .eq('profession_slug', req.params.slug)
+      .eq('is_active', true);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, tools: data || [] });
+  } catch (e) { res.status(500).json({ error: 'profession tools failed', details: e.message }); }
+});
 
 // Cabinet — drafts list
 app.get('/api/matter-drafts', requireAuth, async (req, res) => {
