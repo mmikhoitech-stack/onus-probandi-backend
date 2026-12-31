@@ -224,10 +224,22 @@ async function queueRsiIngestFact(fact, reqUser, matterId) {
   } catch (e) {}
   return gate;
 }
-
 // ===== AUTH =====
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+
+// Helper: fetch user from Supabase JWT with detailed diagnostics
+async function getUserFromToken(token) {
+  if (!token || !supabase) return { user: null, error: 'no_token_or_supabase' };
+  try {
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error) return { user: null, error: error.message || 'supabase_getUser_error' };
+    if (!data?.user) return { user: null, error: 'no_user_returned' };
+    return { user: data.user, error: null };
+  } catch (e) {
+    return { user: null, error: e.message || 'getUser_threw' };
+  }
+}
 
 const requireAuth = async (req, res, next) => {
   try {
@@ -237,14 +249,16 @@ const requireAuth = async (req, res, next) => {
       return next();
     }
     const auth = req.headers.authorization || '';
-    const token = auth.replace('Bearer ', '').trim();
-    if (!token) return res.status(401).json({ error: 'Unauthorized' });
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) return res.status(401).json({ error: 'Unauthorized' });
+    const token = auth.replace(/^Bearer\s+/i, '').trim();
+    if (!token) return res.status(401).json({ error: 'Unauthorized', reason: 'missing_bearer_token' });
+
+    const { user, error } = await getUserFromToken(token);
+    if (!user) return res.status(401).json({ error: 'Unauthorized', reason: error });
+
     req.user = user;
     next();
   } catch (e) {
-    res.status(401).json({ error: 'Unauthorized' });
+    res.status(401).json({ error: 'Unauthorized', reason: 'exception_' + (e.message || 'unknown') });
   }
 };
 
@@ -258,11 +272,11 @@ const requireAdmin = async (req, res, next) => {
     }
 
     const auth = req.headers.authorization || '';
-    const token = auth.replace('Bearer ', '').trim();
-    if (!token) return res.status(401).json({ error: 'Admin required' });
+    const token = auth.replace(/^Bearer\s+/i, '').trim();
+    if (!token) return res.status(401).json({ error: 'Admin required', reason: 'missing_bearer_token' });
 
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error || !user) return res.status(401).json({ error: 'Admin required' });
+    const { user, error } = await getUserFromToken(token);
+    if (!user) return res.status(401).json({ error: 'Admin required', reason: error });
 
     const userEmail = (user.email || '').toLowerCase();
     const appRole = user.app_metadata?.role || user.user_metadata?.role || null;
@@ -271,9 +285,9 @@ const requireAdmin = async (req, res, next) => {
       req.user = user;
       return next();
     }
-    return res.status(403).json({ error: 'Admin required' });
+    return res.status(403).json({ error: 'Admin required', reason: 'email_not_in_admin_list', email: userEmail });
   } catch (e) {
-    return res.status(401).json({ error: 'Admin required' });
+    return res.status(401).json({ error: 'Admin required', reason: 'exception_' + (e.message || 'unknown') });
   }
 };
 
