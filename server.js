@@ -757,9 +757,23 @@ app.get('/', (req, res) => {
       '/api/billing/checkout', '/api/billing/webhook', '/api/audit-trail'
     ]
   });
-});
+});// ===== VERITY AUDIT + 11 JUDGES =====
 
-// ===== VERITY AUDIT + 11 JUDGES =====
+// Canonicalise citation helper — defined here so it cannot be missing from TAXONOMY
+const canonicaliseCitation = (raw) => {
+  const m = (raw || '').match(/^(?:.*?)(?:\[\d{4}\]|(\d{4}))?\s*([A-Z]{2,}[A-Z0-9]*)\s*(\d+)?/);
+  const year = m?.[1] || (raw || '').match(/\d{4}/)?.[0] || null;
+  const court_code = m?.[2] || null;
+  const number = m?.[3] || null;
+  return {
+    raw,
+    year,
+    court_code,
+    number,
+    canonical: `${year || ''} ${court_code || ''} ${number || ''}`.trim()
+  };
+};
+
 app.post('/api/onus/audit', async (req, res) => {
   try {
     const citationText = req.body.citation || req.body.citationText || req.body.query;
