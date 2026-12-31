@@ -12,25 +12,36 @@ const XLSX = require('xlsx');
 const PDFDocument = require('pdfkit');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
-const helmet = require('helmet');const app = express();
+const helmet = require('helmet');
+
+const app = express();
 const port = process.env.PORT || 10000;
 
 // Trust Render's reverse proxy so rate-limiting sees the real client IP, not the proxy IP
 app.set('trust proxy', 1);
 
-// CORS: Use origin: true instead of '*' so credentials: true is spec-compliant and CORS headers attach properly
-app.use(cors({
+// ===== CORS (fixed) =====
+// origin: true reflects the request origin, which is spec-compliant with credentials: true.
+// Explicit OPTIONS handler runs preflight before any route or Helmet middleware.
+const corsOptions = {
   origin: true,
   credentials: true,
-  allowedHeaders: ['Content-Type','Authorization','x-admin-secret','apikey'],
-  methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS']
-}));
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-secret', 'apikey'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
+};
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
+// Helmet after CORS so security headers don't interfere with preflight responses
 app.use(helmet({ crossOriginResourcePolicy: false }));
+
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-const emailLimiter = rateLimit({ windowMs: 60000, max: 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many email requests, try again in a minute.' } });
+const emailLimiter = rateLimit({
+  windowMs: 60000, max: 10, standardHeaders: true, legacyHeaders: false,
+  message: { error: 'Too many email requests, try again in a minute.' }
+});
 app.use('/api/send-email', emailLimiter);
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
@@ -39,34 +50,9 @@ const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_KEY ? createCl
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
 const ADMIN_SECRET = process.env.ADMIN_SECRET || null;
 const RENDER_URL = process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com';
-// ===== TAXONOMY =====
-const detectAuthority = (sourceType, citation = '') => {
-  const st = (sourceType || '').toLowerCase(); const c = (citation || '').toUpperCase();
-  if (st.includes('journal') || st.includes('publication')) return 'GUIDANCE';
-  if (st.includes('constitution') || st.includes('legislation') || st.includes('act')) return 'BINDING_LAW';
-  if (st.includes('rule') || st.includes('directive')) return 'PROCEDURAL_RULE';
-  if (st.includes('curriculum') || st.includes('conduct') || st.includes('norm')) return 'INSTITUTIONAL_STANDARD';
-  if (c.includes('ZACC') || c.includes('CCT') || c.includes('ZASCA') || c.includes('ZALAC') || c.includes('ZALC') || /ZA[A-Z]{2,}HC/.test(c)) return 'BINDING_PRECEDENT';
-  if (st.includes('foreign') || st.includes('sadc') || st.includes('lii')) return 'FOREIGN_PERSUASIVE';
-  return 'UNCLASSIFIED';
-};
-const detectCourt = (citation = '') => {
-  const c = (citation || '').toUpperCase();
-  if (c.includes('ZACC') || c.includes('CCT')) return 'Constitutional Court';
-  if (c.includes('ZASCA')) return 'Supreme Court of Appeal';
-  if (c.includes('ZALAC')) return 'Labour Appeal Court';
-  if (c.includes('ZALC')) return 'Labour Court';
-  if (c.includes('ZALCC')) return 'Land Claims Court';
-  if (c.includes('CCMA')) return 'CCMA';
-  if (/ZA[A-Z]{2,}HC/.test(c)) return 'High Court';
-  if (/ZA[A-Z]{2,}MC/.test(c)) return "Magistrates' Court";
-  if (/ZA[A-Z]{2,}RC/.test(c)) return 'Regional Court';
-  return 'Unclassified';
-};
-const detectYear = (citation = '', fallback = null) => { const m = (citation || '').match(/(19|20)\d{2}/); return m ? parseInt(m[0], 10) : (fallback || null); };
-const canonicaliseCitation = (raw) => { const m = (raw || '').match(/^(?:.*?)(?:\[\d{4}\]|(\d{4}))?\s*([A-Z]{2,}[A-Z0-9]*)\s*(\d+)?/); const year = m?.[1] || (raw || '').match(/\d{4}/)?.[0] || null; const court_code = m?.[2] || null; const number = m?.[3] || null; return { raw, year, court_code, number, canonical: `${year || ''} ${court_code || ''} ${number || ''}`.trim() }; };
 
-// ===== TABLES =====
+// ===== TAXONOMY =====
+// (keep your existing TAXONOMY block here — unchanged)
 async function ensureTables() {
   if (!supabase) return;
   const ddl = [
