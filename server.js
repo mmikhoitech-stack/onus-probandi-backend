@@ -1592,6 +1592,32 @@ Every test_map item must use exactly the keys: element, authority, evidence. Do 
   } catch (e) { res.status(500).json({ error: 'counsel brief failed', details: e.message }); }
 });
 
+// ===== ADVOCATE — BRIEFS LIST (Inbox chamber surface) =====
+// Added: the GET route the Advocate Inbox fetches. Without this the Inbox is empty
+// and briefs created by POST /api/advocate/briefs never appear.
+// Admin (x-admin-secret or admin JWT) sees ALL briefs; non-admin sees only their own.
+app.get('/api/advocate/briefs', requireAuth, async (req, res) => {
+  try {
+    let q = supabase.from('advocate_briefs')
+      .select('id, matter_id, user_id, brief_text, bundle_ref, status, created_at')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (req.query.matter_id) q = q.eq('matter_id', req.query.matter_id);
+    if (req.query.status) q = q.eq('status', req.query.status);
+
+    // Admin sees all briefs (including user_id: null rows created by admin/secret calls).
+    // Non-admin sees only their own briefs.
+    const isAdmin = (req.user?.role === 'admin') || (req.user?.email === 'admin@onusprobandi.guru');
+    if (!isAdmin && req.user?.id) {
+      q = q.eq('user_id', req.user.id);
+    }
+
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, briefs: data || [] });
+  } catch (e) { res.status(500).json({ error: 'briefs list failed', details: e.message }); }
+});
+
 // ===== ADVOCATE — OPPOSITION RISK (Prompt 12 critical route) =====
 app.post('/api/advocate/opposition-risk', async (req, res) => {
   try {
