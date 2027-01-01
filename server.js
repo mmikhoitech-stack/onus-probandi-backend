@@ -221,8 +221,7 @@ async function queueRsiIngestFact(fact, reqUser, matterId) {
       user_id: reqUser?.id || null, matter_id: matterId || fact.matter_id || null, verified_at: gate.pass ? new Date().toISOString() : null
     }]);
   } catch (e) {}
-  return gate;
-}// ===== AUTH =====
+  return gate;// ===== AUTH =====
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
@@ -296,6 +295,8 @@ const requireTrial = async (req, res, next) => {
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
   } catch (e) { next(); }
+};
+
 // ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
@@ -371,6 +372,33 @@ function validateStrictCompliance(templateName, draft) {
     return false;
   };
 
+  const missing = (r.must_include || []).filter(k => !satisfies(k));
+  const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
+
+  const ANNEXURE_REQUIRED_TEMPLATES = new Set([
+    'Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception',
+    'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal',
+    'Application for Leave to Appeal', 'Warrant of Execution', 'Particulars of Claim'
+  ]);
+
+  if (ANNEXURE_REQUIRED_TEMPLATES.has(templateName) && !hasAnnexureRef) {
+    if (!missing.includes('annexures')) missing.push('annexures');
+  }
+
+  const citations = [...new Set((rawDraft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const passed = missing.length === 0 && forbidden.length === 0;
+  return {
+    template: templateName,
+    passed,
+    missing,
+    forbidden,
+    citations_found: citations.length,
+    rules: r.rules || [],
+    compliance_certificate: passed
+      ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() }
+      : { certificate_id: null, status: 'WITHHELD', issued_at: null }
+  };
+}
   const missing = (r.must_include || []).filter(k => !satisfies(k));
   const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
 
