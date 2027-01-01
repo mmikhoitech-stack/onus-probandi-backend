@@ -299,7 +299,6 @@ const requireTrial = async (req, res, next) => {
     next();
   } catch (e) { next(); }
 };
-
 // ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
@@ -332,15 +331,53 @@ function validateStrictCompliance(templateName, draft) {
     /(?:^|\n)\s*\[\d{1,3}\]\s+/.test(rawDraft) ||
     /(?:^|\n)\s*\d{1,3}\.\d{1,2}\s+/.test(rawDraft);
 
+  // Standard SA annexure references: "annexed hereto marked 'A'", "Annexure A",
+  // "annexure 'A'", "Annexures", "Annexure list", "annexed hereto", "Annexed hereto and marked".
+  const hasAnnexureRef =
+    /\bannex(?:ure|ed|ex)\b/i.test(rawDraft) ||
+    /\bannexed\s+hereto\b/i.test(rawDraft) ||
+    /\bannexure\s*["'A-Za-z0-9]/i.test(rawDraft) ||
+    /marked\s*["']?[A-Z]["']?/i.test(rawDraft);
+
+  // Synonyms — a token like "prayer" is satisfied if the draft uses "prays"/"wherefore".
+  const SYNONYMS = {
+    authority: ['authority', 'authorised', 'authorized', 'duly authorised', 'duly authorized'],
+    prayer: ['prayer', 'prays', 'wherefore', 'be pleased to grant', 'relief sought'],
+    relief: ['relief', 'prays', 'wherefore', 'grant an order'],
+    annexures: ['annexure', 'annexures', 'annexed', 'annexed hereto', 'annexure list'],
+    commissioner: ['commissioner', 'commissioner of oaths'],
+    paragraphs: ['paragraph', 'numbered'],
+    costs: ['costs', 'cost order'],
+    'case number': ['case no', 'case number', 'case no.'],
+    'notice of motion': ['notice of motion', 'notice of application'],
+    affidavit: ['affidavit', 'founding affidavit']
+  };
+
   const satisfies = (key) => {
     const k = key.toLowerCase();
     if (text.includes(k)) return true;
     if (k === 'paragraphs' && hasNumberedParagraphs) return true;
+    if (k === 'annexures' && hasAnnexureRef) return true;
+    const syns = SYNONYMS[k];
+    if (syns && syns.some(s => text.includes(s))) return true;
     return false;
   };
 
   const missing = (r.must_include || []).filter(k => !satisfies(k));
   const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
+
+  // SA hard check for litigious templates — require at least one annexure reference
+  // in the draft. Annexures are non-negotiable in SA litigation.
+  const ANNEXURE_REQUIRED_TEMPLATES = new Set([
+    'Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception',
+    'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal',
+    'Application for Leave to Appeal', 'Warrant of Execution', 'Particulars of Claim'
+  ]);
+
+  if (ANNEXURE_REQUIRED_TEMPLATES.has(templateName) && !hasAnnexureRef) {
+    if (!missing.includes('annexures')) missing.push('annexures');
+  }
+
   const citations = [...new Set((rawDraft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
   const passed = missing.length === 0 && forbidden.length === 0;
   return {
