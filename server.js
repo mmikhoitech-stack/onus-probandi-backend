@@ -297,8 +297,7 @@ const requireTrial = async (req, res, next) => {
     if (!user) return res.status(401).json({ error: 'User not found' });
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
-  } catch (e) { next(); }
-};// ===== STRICT COMPLIANCE =====
+  } catch (e) { next(); }// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
@@ -320,11 +319,38 @@ const STRICT_COMPLIANCE_RULES = {
 function validateStrictCompliance(templateName, draft) {
   const r = STRICT_COMPLIANCE_RULES[templateName] || { must_include: ['court', 'case number', 'parties', 'prayer'], forbidden: ['LPC-compliant claim'] };
   const text = String(draft || '').toLowerCase();
-  const missing = (r.must_include || []).filter(k => !text.includes(k.toLowerCase()));
+  const rawDraft = String(draft || '');
+
+  // Numbered paragraphs satisfy the "paragraphs" token even if the word itself
+  // is not in the draft (drafts use "1.", "**1.**", "¶1", "[1]", "1.1" instead).
+  const hasNumberedParagraphs =
+    /(?:^|\n)\s*(?:\*\*)?(?:\d{1,3})(?:\*\*)?\s*[.)]/.test(rawDraft) ||
+    /¶\s*\d+/.test(rawDraft) ||
+    /(?:^|\n)\s*\[\d{1,3}\]\s+/.test(rawDraft) ||
+    /(?:^|\n)\s*\d{1,3}\.\d{1,2}\s+/.test(rawDraft);
+
+  const satisfies = (key) => {
+    const k = key.toLowerCase();
+    if (text.includes(k)) return true;
+    if (k === 'paragraphs' && hasNumberedParagraphs) return true;
+    return false;
+  };
+
+  const missing = (r.must_include || []).filter(k => !satisfies(k));
   const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
-  const citations = [...new Set((String(draft || '').match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const citations = [...new Set((rawDraft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
   const passed = missing.length === 0 && forbidden.length === 0;
-  return { template: templateName, passed, missing, forbidden, citations_found: citations.length, rules: r.rules || [], compliance_certificate: passed ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() } : { certificate_id: null, status: 'WITHHELD', issued_at: null } };
+  return {
+    template: templateName,
+    passed,
+    missing,
+    forbidden,
+    citations_found: citations.length,
+    rules: r.rules || [],
+    compliance_certificate: passed
+      ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() }
+      : { certificate_id: null, status: 'WITHHELD', issued_at: null }
+  };
 }
 
 function inferTemplateFromInstruction(txt) {
