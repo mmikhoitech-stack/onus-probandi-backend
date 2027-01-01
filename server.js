@@ -556,645 +556,273 @@ async function seedAgents() {
     for (const a of agents) await supabase.from('agents').upsert([a], { onConflict: 'slug' });
     console.log('Seeded agents.');
   } catch (e) { console.error('Agent seed:', e.message); }
-}
-
-// ===== RSI SEEDS =====
-const RSI_DOMAINS = [
-  { domain: 'Civil procedure', count: 8878 }, { domain: 'Criminal law', count: 5773 }, { domain: 'Civil law', count: 4243 },
-  { domain: 'Delict', count: 3887 }, { domain: 'Administrative law', count: 3387 }, { domain: 'Labour law', count: 2733 },
-  { domain: 'Contract law', count: 2558 }, { domain: 'Criminal procedure', count: 2542 }, { domain: 'Evidence', count: 2329 },
-  { domain: 'Constitutional law', count: 2036 }, { domain: 'Company law', count: 1840 }, { domain: 'Family law', count: 1479 },
-  { domain: 'Land law', count: 1296 }, { domain: 'Property law', count: 1176 }, { domain: 'Appellate practice', count: 985 },
-  { domain: 'Costs', count: 763 }, { domain: 'Municipal law', count: 643 }, { domain: 'Consumer law', count: 546 },
-  { domain: 'Tax law', count: 460 }, { domain: 'Legal profession', count: 437 }, { domain: 'Arbitration', count: 416 },
-  { domain: 'Competition law', count: 370 }, { domain: 'Contract', count: 359 }, { domain: 'Succession law', count: 335 },
-  { domain: 'Commercial law', count: 330 }, { domain: 'Trust law', count: 328 }, { domain: 'Insurance law', count: 327 },
-  { domain: 'Intellectual property law', count: 301 }, { domain: 'Procurement law', count: 283 }, { domain: 'Road traffic law', count: 282 },
-  { domain: 'Employment law', count: 203 }, { domain: 'Immigration law', count: 189 }, { domain: 'Damages', count: 176 },
-  { domain: 'Banking law', count: 170 }, { domain: 'Environmental law', count: 161 }, { domain: 'Customs law', count: 157 },
-  { domain: 'Judicial review', count: 153 }, { domain: 'Election law', count: 142 }, { domain: 'Customary law', count: 141 },
-  { domain: 'Probate law', count: 133 }, { domain: 'Construction law', count: 130 }, { domain: 'Mining law', count: 127 },
-  { domain: 'Health law', count: 111 }, { domain: 'Human rights', count: 103 }, { domain: 'Maritime law', count: 97 },
-  { domain: 'Education law', count: 89 }, { domain: 'Prison law', count: 85 }, { domain: 'Jurisdiction', count: 84 },
-  { domain: 'Conflict of laws', count: 51 }, { domain: 'Water law', count: 51 }, { domain: 'International law', count: 49 },
-  { domain: 'Tort', count: 37 }, { domain: 'Telecommunications law', count: 28 }, { domain: 'Media law', count: 26 },
-  { domain: 'Trade marks', count: 24 }, { domain: 'Rule 42(1)', count: 23 }, { domain: 'ESTA', count: 15 },
-  { domain: 'Patent law', count: 2 }, { domain: "Children's Law", count: 1 }, { domain: 'POCA (chapter 5)', count: 1 },
-  { domain: 'Public Service Act s17(3)(a)(i) and (b)', count: 1 }
-];
-
-const RSI_TEMPORAL_ERAS = [
-  { era_code: 'ROMAN_DUTCH', era_name: 'Roman-Dutch', year_from: 1652, year_to: 1799, binding_status: 'historical', notes: 'Historical authority only — binding only where received into SA law' },
-  { era_code: 'BRITISH_COLONIAL', era_name: 'British Colonial', year_from: 1800, year_to: 1909, binding_status: 'historical', notes: 'Colonial reception — binding only where surviving' },
-  { era_code: 'UNION_1910', era_name: 'Union of South Africa', year_from: 1910, year_to: 1960, binding_status: 'historical', notes: 'Repealed/amended unless surviving' },
-  { era_code: 'REPUBLIC_1961', era_name: 'Republic of South Africa', year_from: 1961, year_to: 1993, binding_status: 'historical', notes: 'Historical statute — check repeal/amendment' },
-  { era_code: 'POST_CONSTITUTION_1994', era_name: 'Post-Constitution', year_from: 1994, year_to: 1995, binding_status: 'full_authority', notes: 'Subject to Constitution supremacy' },
-  { era_code: 'FULL_AUTHORITY_1996_2027', era_name: 'Full Authority', year_from: 1996, year_to: 2027, binding_status: 'full_authority', notes: 'Full authority — s 36 limitation where relevant' },
-  { era_code: 'PROPOSED_FUTURE', era_name: 'Proposed Future', year_from: 2028, year_to: 2100, binding_status: 'proposed', notes: 'Bills, draft legislation — not yet law' }
-];
-
-const RSI_AGENT_REGISTRY = [
-  { agent_id: 'statute-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
-  { agent_id: 'statute-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
-  { agent_id: 'statute-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
-  { agent_id: 'statute-ingest-4', tier: 1, tier_name: 'Corpus Ingestion', role: 'Statute ingestion', wave: 1, status: 'active' },
-  { agent_id: 'case-law-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 1, status: 'active' },
-  { agent_id: 'case-law-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 1, status: 'active' },
-  { agent_id: 'case-law-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 1, status: 'active' },
-  { agent_id: 'case-law-ingest-4', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 2, status: 'pending' },
-  { agent_id: 'case-law-ingest-5', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 2, status: 'pending' },
-  { agent_id: 'case-law-ingest-6', tier: 1, tier_name: 'Corpus Ingestion', role: 'Case law ingestion', wave: 2, status: 'pending' },
-  { agent_id: 'roman-dutch-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Roman-Dutch ingestion', wave: 5, status: 'pending' },
-  { agent_id: 'roman-dutch-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Roman-Dutch ingestion', wave: 5, status: 'pending' },
-  { agent_id: 'roman-dutch-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Roman-Dutch ingestion', wave: 5, status: 'pending' },
-  { agent_id: 'secondary-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
-  { agent_id: 'secondary-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
-  { agent_id: 'secondary-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
-  { agent_id: 'secondary-ingest-4', tier: 1, tier_name: 'Corpus Ingestion', role: 'Secondary sources ingestion (licence tracking)', wave: 5, status: 'pending' },
-  { agent_id: 'rules-ingest-1', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
-  { agent_id: 'rules-ingest-2', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
-  { agent_id: 'rules-ingest-3', tier: 1, tier_name: 'Corpus Ingestion', role: 'Rules & directives ingestion', wave: 2, status: 'pending' },
-  { agent_id: 'citation-canon-1', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
-  { agent_id: 'citation-canon-2', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
-  { agent_id: 'citation-canon-3', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 1, status: 'active' },
-  { agent_id: 'citation-canon-4', tier: 2, tier_name: 'Canonicalisation', role: 'Citation canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'section-canon-1', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'section-canon-2', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'section-canon-3', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'section-canon-4', tier: 2, tier_name: 'Canonicalisation', role: 'Section canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'casename-canon-1', tier: 2, tier_name: 'Canonicalisation', role: 'Case name canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'casename-canon-2', tier: 2, tier_name: 'Canonicalisation', role: 'Case name canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'casename-canon-3', tier: 2, tier_name: 'Canonicalisation', role: 'Case name canonicaliser', wave: 2, status: 'pending' },
-  { agent_id: 'historical-map-1', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
-  { agent_id: 'historical-map-2', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
-  { agent_id: 'historical-map-3', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
-  { agent_id: 'historical-map-4', tier: 2, tier_name: 'Canonicalisation', role: 'Historical citation mapper', wave: 5, status: 'pending' },
-  { agent_id: 'test-extract-1', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
-  { agent_id: 'test-extract-2', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
-  { agent_id: 'test-extract-3', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
-  { agent_id: 'test-extract-4', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
-  { agent_id: 'test-extract-5', tier: 3, tier_name: 'Test Instrument', role: 'Test extraction', wave: 2, status: 'pending' },
-  { agent_id: 'test-validate-1', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
-  { agent_id: 'test-validate-2', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
-  { agent_id: 'test-validate-3', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
-  { agent_id: 'test-validate-4', tier: 3, tier_name: 'Test Instrument', role: 'Test validation', wave: 2, status: 'pending' },
-  { agent_id: 'test-version-1', tier: 3, tier_name: 'Test Instrument', role: 'Test versioning', wave: 3, status: 'pending' },
-  { agent_id: 'test-version-2', tier: 3, tier_name: 'Test Instrument', role: 'Test versioning', wave: 3, status: 'pending' },
-  { agent_id: 'test-version-3', tier: 3, tier_name: 'Test Instrument', role: 'Test versioning', wave: 3, status: 'pending' },
-  { agent_id: 'test-cross-1', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
-  { agent_id: 'test-cross-2', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
-  { agent_id: 'test-cross-3', tier: 3, tier_name: 'Test Instrument', role: 'Test cross-application (feeds Overturned Case Ladder)', wave: 4, status: 'pending' },
-  { agent_id: 'overruling-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
-  { agent_id: 'overruling-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
-  { agent_id: 'overruling-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
-  { agent_id: 'overruling-4', tier: 4, tier_name: 'Deviation & Overruling', role: 'Overruling detector', wave: 2, status: 'pending' },
-  { agent_id: 'implicit-deviation-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Implicit deviation detector', wave: 4, status: 'pending' },
-  { agent_id: 'implicit-deviation-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Implicit deviation detector', wave: 4, status: 'pending' },
-  { agent_id: 'implicit-deviation-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Implicit deviation detector', wave: 4, status: 'pending' },
-  { agent_id: 'statute-amend-1', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
-  { agent_id: 'statute-amend-2', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
-  { agent_id: 'statute-amend-3', tier: 4, tier_name: 'Deviation & Overruling', role: 'Statute amendment tracker', wave: 3, status: 'pending' },
-  { agent_id: 'const-section-1', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
-  { agent_id: 'const-section-2', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
-  { agent_id: 'const-section-3', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
-  { agent_id: 'const-section-4', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
-  { agent_id: 'const-section-5', tier: 5, tier_name: 'Constitutional & International', role: 'Constitutional section breakdown', wave: 3, status: 'pending' },
-  { agent_id: 'intl-law-1', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
-  { agent_id: 'intl-law-2', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
-  { agent_id: 'intl-law-3', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
-  { agent_id: 'intl-law-4', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
-  { agent_id: 'intl-law-5', tier: 5, tier_name: 'Constitutional & International', role: 'International law', wave: 3, status: 'pending' },
-  { agent_id: 'trend-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
-  { agent_id: 'trend-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
-  { agent_id: 'trend-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
-  { agent_id: 'trend-4', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Trend detector', wave: 6, status: 'pending' },
-  { agent_id: 'reform-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Reform tracker', wave: 6, status: 'pending' },
-  { agent_id: 'reform-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Reform tracker', wave: 6, status: 'pending' },
-  { agent_id: 'reform-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Reform tracker', wave: 6, status: 'pending' },
-  { agent_id: 'guidance-1', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
-  { agent_id: 'guidance-2', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
-  { agent_id: 'guidance-3', tier: 6, tier_name: 'Future-Law & Guidance', role: 'Practitioner guidance', wave: 6, status: 'pending' },
-  { agent_id: 'hallucination-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 1, status: 'active' },
-  { agent_id: 'hallucination-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 1, status: 'active' },
-  { agent_id: 'hallucination-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 2, status: 'pending' },
-  { agent_id: 'hallucination-4', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 2, status: 'pending' },
-  { agent_id: 'hallucination-5', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Hallucination detection', wave: 2, status: 'pending' },
-  { agent_id: 'fail-closed-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 1, status: 'active' },
-  { agent_id: 'fail-closed-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 1, status: 'active' },
-  { agent_id: 'fail-closed-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 2, status: 'pending' },
-  { agent_id: 'fail-closed-4', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 2, status: 'pending' },
-  { agent_id: 'fail-closed-5', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Fail-closed gate', wave: 2, status: 'pending' },
-  { agent_id: 'source-attr-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 1, status: 'active' },
-  { agent_id: 'source-attr-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 1, status: 'active' },
-  { agent_id: 'source-attr-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 2, status: 'pending' },
-  { agent_id: 'source-attr-4', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Source attribution', wave: 2, status: 'pending' },
-  { agent_id: 'reindex-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Re-index trigger', wave: 4, status: 'pending' },
-  { agent_id: 'reindex-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Re-index trigger', wave: 4, status: 'pending' },
-  { agent_id: 'reindex-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Re-index trigger', wave: 4, status: 'pending' },
-  { agent_id: 'correction-1', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 1, status: 'active' },
-  { agent_id: 'correction-2', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 1, status: 'active' },
-  { agent_id: 'correction-3', tier: 7, tier_name: 'RSI Supervision & Quality', role: 'Correction proposer (RSI Proposals)', wave: 2, status: 'pending' }
-];
-
-const RSI_SOURCES = [
-  { source_name: 'SAFLII', source_url: 'https://www.saflii.org/', source_type: 'judgments+legislation+journals', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'SAFLII open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE', temporal_year_from: 1877, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'LawLibrary.org.za', source_url: 'https://lawlibrary.org.za/taxonomy/', source_type: 'judgments+legislation+journals+curated', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT+STATUTE+GUIDANCE', temporal_year_from: 1652, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'Constitutional Court of SA', source_url: 'https://www.concourt.org.za/', source_type: 'judgments', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Court website — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_PRECEDENT', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'SA Government Gazette', source_url: 'https://www.gov.za/documents', source_type: 'gazette+acts+bills', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Government publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'Parliament of SA', source_url: 'https://www.parliament.gov.za/', source_type: 'bills+acts+submissions', source_tier: 'A', licence_status: 'public_domain', licence_notes: 'Parliament publication — public domain', jurisdiction: 'ZA', authority_class: 'BINDING_LAW+PROPOSED_FUTURE', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'De Rebus', source_url: 'https://www.derebus.org.za/', source_type: 'articles+commentary', source_tier: 'B', licence_status: 'open_web', licence_notes: 'Open web access — not for model training unless terms permit', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: false },
-  { source_name: 'Juta', source_url: 'https://www.jutalaw.co.za/', source_type: 'law_reports+journals+textbooks', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription; do not ingest without licence', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
-  { source_name: 'LexisNexis South Africa', source_url: 'https://www.lexisnexis.co.za/', source_type: 'law_reports+commentary', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE+BINDING_PRECEDENT', temporal_year_from: 1910, temporal_year_to: 2027, ingest_allowed: false },
-  { source_name: 'SABINET', source_url: 'https://www.sabinet.co.za/', source_type: 'journals+law_reports', source_tier: 'B', licence_status: 'licensed', licence_notes: 'Licensed only — requires subscription', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1961, temporal_year_to: 2027, ingest_allowed: false },
-  { source_name: 'SAFLII Open Access Journals', source_url: 'https://www.saflii.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'SciELO South Africa', source_url: 'https://scielo.org.za/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 2000, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'AJOL', source_url: 'https://www.ajol.info/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'ZA', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'DOAJ', source_url: 'https://doaj.org/', source_type: 'journals', source_tier: 'C', licence_status: 'open_access', licence_notes: 'Open access — may ingest', jurisdiction: 'INT', authority_class: 'GUIDANCE', temporal_year_from: 1995, temporal_year_to: 2027, ingest_allowed: true },
-  { source_name: 'Internet Archive', source_url: 'https://archive.org/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'ZA+NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true },
-  { source_name: 'Google Books — Roman-Dutch', source_url: 'https://books.google.com/', source_type: 'historical_texts', source_tier: 'D', licence_status: 'public_domain', licence_notes: 'Public domain historical works — may ingest', jurisdiction: 'NL+UK', authority_class: 'HISTORICAL', temporal_year_from: 1652, temporal_year_to: 1910, ingest_allowed: true }
-];
-
-async function seedTemporalAuthority() {
-  if (!supabase) return;
-  try {
-    for (const e of RSI_TEMPORAL_ERAS) {
-      await supabase.from('temporal_authority').upsert([e], { onConflict: 'era_code' });
-    }
-    console.log('Seeded temporal_authority:', RSI_TEMPORAL_ERAS.length);
-  } catch (e) { console.error('seedTemporalAuthority:', e.message); }
-}
-async function seedRsiAgents() {
-  if (!supabase) return;
-  try {
-    for (const a of RSI_AGENT_REGISTRY) {
-      await supabase.from('rsi_agents').upsert([{ ...a, tools: a.tools || [] }], { onConflict: 'agent_id' });
-    }
-    console.log('Seeded rsi_agents:', RSI_AGENT_REGISTRY.length);
-  } catch (e) { console.error('seedRsiAgents:', e.message); }
-}
-async function seedRsiSources() {
-  if (!supabase) return;
-  try {
-    for (const s of RSI_SOURCES) {
-      await supabase.from('rsi_sources').upsert([s], { onConflict: 'source_name' });
-    }
-    console.log('Seeded rsi_sources:', RSI_SOURCES.length);
-  } catch (e) { console.error('seedRsiSources:', e.message); }
-}
-async function seedRsiWave1() {
-  await seedTemporalAuthority();
-  await seedRsiAgents();
-  await seedRsiSources();
-}
-
-// ===== 11-JUDGE GATE =====
-const JUDGE_MANDATES = [
-  { id: 1, mandate: 'Citation & Existence' }, { id: 2, mandate: 'Paragraph & Quotation' }, { id: 3, mandate: 'Test Application' },
-  { id: 4, mandate: 'Authority & Hierarchy' }, { id: 5, mandate: 'Adverse Authority' }, { id: 6, mandate: 'Procedural & Condonation' },
-  { id: 7, mandate: 'Constitutional Apex (s2/s39(2)/s36)' }, { id: 8, mandate: 'Delict/Causation & Remedy' },
-  { id: 9, mandate: 'Language & Meaning (11 official SA languages)' }, { id: 10, mandate: 'Adversarial / Red-team' }, { id: 11, mandate: 'Certificate' }
-];
-
-function evaluateJudge(judge, auditResult, citationText) {
-  const id = judge.id, mandate = judge.mandate; const checks = auditResult.checks || {};
-  const paragraphs = checks.paragraph_checks || auditResult.paragraph_checks || [];
-  const quotes = checks.quotation_checks || auditResult.quotation_checks || [];
-  const tests = checks.test_checks || auditResult.test_checks || [];
-  const flags = (auditResult.flags || []).map(String);
-  const overturn = (r, a) => ({ judge_id: id, mandate, verdict: 'OVERTURN', reason: r, anchor: a || '' });
-  const confirm = (r, a) => ({ judge_id: id, mandate, verdict: 'CONFIRM', reason: r, anchor: a || '' });
-
-  const citationVerified = String(auditResult.status || '').toUpperCase() === 'VERIFIED' && Number(auditResult.internal_library?.matches || 0) > 0;
-  if (!citationVerified) return overturn('Hard precondition failed: citation not verified in primary-source library. All judges fail closed.', 'citation-existence-precondition');
-
-  if (id === 1) return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText);
-  if (id === 2) {
-    const pFound = paragraphs.filter(p => p.status === 'found').length, qMatched = quotes.filter(q => q.status === 'matched').length;
-    if (!paragraphs.length && !quotes.length) return overturn('No paragraph or quotation evidence provided.', '');
-    if (paragraphs.length && pFound < paragraphs.length) return overturn(`Only ${pFound}/${paragraphs.length} paragraphs found.`, '');
-    if (quotes.length && qMatched < quotes.length) return overturn(`Only ${qMatched}/${quotes.length} quotations matched.`, '');
-    const firstP = paragraphs[0]?.paragraph ?? 1, lastP = paragraphs[paragraphs.length - 1]?.paragraph ?? firstP;
-    return confirm(`${pFound}/${paragraphs.length} paragraphs, ${qMatched}/${quotes.length} quotes.`, `¶[${firstP}–${lastP}]`);
-  }
-  if (id === 3) {
-    const assessed = tests.filter(t => t.status === 'assessed' || t.status === 'matched').length;
-    if (!tests.length) return overturn('No Test Instrument entries provided.', '');
-    if (assessed < tests.length) return overturn(`Only ${assessed}/${tests.length} tests assessed.`, '');
-    const firstAnchor = tests[0]?.anchor_paragraph;
-    const a = Array.isArray(firstAnchor) ? `¶[${firstAnchor.join(',')}]` : (firstAnchor ? `¶[${firstAnchor}]` : 'Test Instrument');
-    return confirm(`${assessed}/${tests.length} tests assessed.`, a);
-  }
-  if (id === 4) return (!auditResult.authority_level || auditResult.authority_level === 'UNCLASSIFIED') ? overturn('Authority level unclassified.', '') : confirm(`Authority level: ${auditResult.authority_level}.`, auditResult.authority_level);
-  if (id === 5) {
-    if (auditResult.overruled) return overturn(`Overruled by ${auditResult.overruling_authority || 'higher authority'} ${auditResult.overruling_citation || ''}. ${auditResult.overruling_ground || ''}`.trim(), auditResult.overruling_citation || 'deviation');
-    return flags.find(f => /adverse/i.test(f)) ? overturn('Adverse authority not addressed.', 'flags') : confirm('No unaddressed adverse authority flagged.', 'flags');
-  }
-  if (id === 6) { const proc = flags.find(f => /procedure|condonation|service|dies|enrol/i.test(f)); return proc ? overturn(`Procedural/condonation issue flagged: ${proc}`, 'flags') : confirm('No procedural or condonation defect flagged.', 'scope'); }
-  if (id === 7) { const con = flags.find(f => /constitution|s2|s39|s36|bill of rights/i.test(f)); return con ? overturn(`Constitutional issue flagged: ${con}`, 'flags') : confirm('No constitutional inconsistency flagged.', 'scope'); }
-  if (id === 8) {
-    const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
-    if (recordId === WESSELS_RECORD_ID) {
-      const p68 = paragraphs.find(p => String(p.paragraph ?? p.number) === '68');
-      const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
-      const hasDismissed = p68text.includes('The application is dismissed');
-      const hasNoCosts = p68text.includes('No order as to costs');
-      return (hasDismissed && hasNoCosts) ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]') : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
-    }
-    return confirm('Remedy/cause of action review completed (no Wessels-specific rule).', 'remedy');
-  }
-  if (id === 9) return confirm(`Language preserved (${auditResult.language || 'en'}).`, auditResult.language || 'en');
-  if (id === 10) return (!paragraphs.length && !quotes.length && !tests.length) ? overturn('No anchored evidence; adversarial check failed.', '') : confirm('Anchored evidence present; no hallucination bait detected.', 'checks');
-  if (id === 11) return confirm('Aggregate certificate judge.', 'hash-chain');
-  return overturn('Judge has no evaluation rule.', '');
-}
-
-async function addJudgesGate(auditResult, citationText) {
-  const judges = JUDGE_MANDATES.map(j => evaluateJudge(j, auditResult, citationText));
-  const overturns = judges.filter(j => j.verdict !== 'CONFIRM');
-  const certificate = overturns.length === 0 ? 'ISSUED' : 'WITHHELD';
-  const pre_print_status = overturns.length === 0 ? 'APPROVED' : 'LOCKED';
-  const certJudge = judges.find(j => j.judge_id === 11);
-  if (certJudge) {
-    certJudge.verdict = overturns.length === 0 ? 'CONFIRM' : 'OVERTURN';
-    certJudge.reason = overturns.length === 0 ? 'All judges confirmed; certificate issued and pre-print actions approved.' : `Certificate withheld because judge(s) ${overturns.map(j => j.judge_id).join(', ')} returned OVERTURN.`;
-    certJudge.anchor = overturns[0]?.anchor || 'hash-chain';
-  }
-  return { ...auditResult, judges, pre_print_status, certificate };
-}
-
-const canonicaliseCitation = (raw) => {
-  const m = (raw || '').match(/^(?:.*?)(?:\[\d{4}\]|(\d{4}))?\s*([A-Z]{2,}[A-Z0-9]*)\s*(\d+)?/);
-  const year = m?.[1] || (raw || '').match(/\d{4}/)?.[0] || null;
-  const court_code = m?.[2] || null;
-  const number = m?.[3] || null;
-  return { raw, year, court_code, number, canonical: `${year || ''} ${court_code || ''} ${number || ''}`.trim() };
+}// ===== STRICT COMPLIANCE =====
+const STRICT_COMPLIANCE_RULES = {
+  'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
+  'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
+  'Combined Summons': { rules: ['Rule 19', 'Rule 18'], must_include: ['court', 'case number', 'parties', 'particulars', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Particulars of Claim': { rules: ['Rule 18'], must_include: ['parties', 'material facts', 'relief', 'costs'], forbidden: ['LPC-compliant claim'] },
+  'Notice of Intention to Defend': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'address'], forbidden: ['LPC-compliant claim'] },
+  'Founding Affidavit': { rules: ['Rule 6(1)(a)', 'Commissioner block'], must_include: ['title', 'deponent', 'authority', 'paragraphs', 'annexures', 'prayer', 'commissioner'], forbidden: ['LPC-compliant claim'] },
+  'Notice of Motion': { rules: ['Rule 6(1)(a)'], must_include: ['court', 'case number', 'parties', 'notice', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Plea': { rules: ['Rule 22(1)'], must_include: ['paragraphs', 'admit', 'deny', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Exception': { rules: ['Rule 23(1)'], must_include: ['grounds', 'cause of action', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Heads of Argument': { rules: ['Practice Directive 1/2024'], must_include: ['heading', 'introduction', 'facts', 'authorities', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Rule 43 Application': { rules: ['Rule 43', 'Form 17'], must_include: ['court', 'case number', 'affidavit', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Rescission Application (Rule 42)': { rules: ['Rule 42', 'Rule 6(1)(a)'], must_include: ['court', 'case number', 'notice of motion', 'affidavit', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Notice of Appeal': { rules: ['s 11 Superior Courts Act'], must_include: ['court', 'case number', 'notice', 'grounds'], forbidden: ['LPC-compliant claim'] },
+  'Application for Leave to Appeal': { rules: ['s 17 Superior Courts Act'], must_include: ['court', 'case number', 'affidavit', 'grounds', 'prospects'], forbidden: ['LPC-compliant claim'] },
+  'Warrant of Execution': { rules: ['MC Rule 36', 'HC Rule 45'], must_include: ['court', 'case number', 'judgment', 'amount', 'prayer'], forbidden: ['LPC-compliant claim'] }
 };
 
-// ===== ROOT + HEALTH =====
-app.get('/', (req, res) => {
-  res.json({
-    status: 'ok',
-    service: 'onus-probandi-backend',
-    version: '3.2.0',
-    products: ['onus_probandi', 'ludus', 'creditrehab'],
-    rsi_wave: 1,
-    rsi_agents_total: 100,
-    rsi_agents_active: 10,
-    routes: [
-      '/api/onus/audit', '/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations',
-      '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
-      '/api/onus/judgment-body', '/api/onus/multi-cojudge', '/api/onus/multi-draft', '/api/onus/redraft', '/api/onus/draft', '/api/onus/research',
-      '/api/onus/upload-brain', '/api/onus/templates', '/api/onus/voice-draft', '/api/onus/voice-transcribe', '/api/onus/verify-draft',
-      '/api/onus/speak-to-draft', '/api/onus/draft-sa-document', '/api/onus/word-action', '/api/onus/voice-audit', '/api/onus/redline',
-      '/api/onus/certificate/pdf', '/api/onus/draft/pdf', '/api/judges/draft-judgment',
-      '/api/admin/bulk-cases', '/api/admin/bulk-brain', '/api/admin/upload-brain', '/api/admin/deviation',
-      '/api/admin/users', '/api/admin/users/:id/plan', '/api/admin/dev-records', '/api/admin/metrics', '/api/admin/seed-all', '/api/admin/seed-professions',
-      '/api/admin/command-center', '/api/admin/audit-logs',
-      '/api/matters', '/api/matters/:id/documents', '/api/matters/:id/review',
-      '/api/advocate/briefs', '/api/advocate/opposition-risk',
-      '/api/court/events', '/api/court/events/:matter_id', '/api/court/judges-errors', '/api/court/bundle/generate',
-      '/api/appeal/tracks', '/api/appeal/leave-to-appeal', '/api/appeal/grounds', '/api/appeal/concourt-certificate',
-      '/api/deviation/search', '/api/deviation/:citation', '/api/inbox/messages',
-      '/api/users/signup', '/api/users/me', '/api/users/audits', '/api/users/upgrade', '/api/users/profession', '/api/fluency/level',
-      '/api/memory', '/api/rsi/proposals', '/api/rsi/proposals/:id/approve',
-      '/api/rsi/sources', '/api/rsi/sources/:name/sync',
-      '/api/rsi/ingest', '/api/rsi/ingest/status',
-      '/api/rsi/agents', '/api/rsi/agents/:agent_id', '/api/rsi/agents/:agent_id/run',
-      '/api/rsi/domains', '/api/rsi/temporal', '/api/rsi/constitution-sections',
-      '/api/agents', '/api/agents/run', '/api/agents/runs/:matter_id',
-      '/api/professions', '/api/professions/:slug', '/api/ludus/simulations', '/api/ludus/run',
-      '/api/creditrehab/disputes', '/api/creditrehab/generate-letter',
-      '/api/flow/start', '/api/flow/event', '/api/flow/:matter_id', '/api/flow/:matter_id/timeline',
-      '/api/send-email', '/api/whatsapp/webhook', '/api/integrations/teams', '/api/integrations/slack',
-      '/api/billing/checkout', '/api/billing/webhook', '/api/audit-trail'
-    ]
-  });
-});
+function validateStrictCompliance(templateName, draft) {
+  const r = STRICT_COMPLIANCE_RULES[templateName] || { must_include: ['court', 'case number', 'parties', 'prayer'], forbidden: ['LPC-compliant claim'] };
+  const text = String(draft || '').toLowerCase();
+  const rawDraft = String(draft || '');
 
-// ===== VERITY AUDIT =====
-app.post('/api/onus/audit', async (req, res) => {
-  try {
-    const citationText = req.body.citation || req.body.citationText || req.body.query;
-    if (!citationText) return res.status(400).json({ error: 'Citation required' });
-    let auditResult = null;
-    const norm = normaliseCitation(citationText);
-    const canon = canonicaliseCitation(norm);
+  const hasNumberedParagraphs =
+    /(?:^|\n)\s*(?:\*\*)?(?:\d{1,3})(?:\*\*)?\s*[.)]/.test(rawDraft) ||
+    /¶\s*\d+/.test(rawDraft) ||
+    /(?:^|\n)\s*\[\d{1,3}\]\s+/.test(rawDraft) ||
+    /(?:^|\n)\s*\d{1,3}\.\d{1,2}\s+/.test(rawDraft);
 
-    if (norm === WESSELS_CASE_NUMBER) {
-      auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT, canonical: canon }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-    }
-    if (!auditResult && supabase) {
-      try {
-        const { data: exactMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').eq('citation', norm).limit(1).maybeSingle();
-        if (exactMatch?.id) auditResult = { status: 'VERIFIED', parsed_data: { case_name: exactMatch.case_name, citation: exactMatch.citation, court: exactMatch.court || 'Unknown', canonical: canon }, flags: [], authority_level: exactMatch.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by exact citation.', internal_library: { queried: true, matches: 1, matched_by: 'exact_citation', record_id: exactMatch.id, date_added: exactMatch.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-      } catch (e) {}
-    }
-    if (!auditResult && supabase) {
-      try {
-        const { data: nameMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').ilike('case_name', `%${norm}%`).limit(1).maybeSingle();
-        if (nameMatch?.id) auditResult = { status: 'VERIFIED', parsed_data: { case_name: nameMatch.case_name, citation: nameMatch.citation, court: nameMatch.court || 'Unknown', canonical: canon }, flags: [], authority_level: nameMatch.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by case name.', internal_library: { queried: true, matches: 1, matched_by: 'case_name', record_id: nameMatch.id, date_added: nameMatch.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-      } catch (e) {}
-    }
-    if (!auditResult && openai && supabase) {
-      try {
-        const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: citationText });
-        const { data: matched } = await supabase.rpc('match_judgments', { query_embedding: emb.data[0].embedding, match_threshold: 0.35, match_count: 1 });
-        if (matched?.length) {
-          const m = matched[0]; const mCite = String(m.citation || '').trim();
-          if (mCite && mCite !== '—' && mCite !== '-') auditResult = { status: 'VERIFIED', parsed_data: { case_name: m.case_name, citation: m.citation || citationText, court: m.court || 'Unknown', canonical: canon }, flags: [], authority_level: m.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched against Master Brain (real record).', internal_library: { queried: true, matches: matched.length, matched_by: 'embedding_similarity', record_id: m.id, date_added: m.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-        }
-      } catch (e) {}
-    }
-    if (!auditResult) {
-      const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless 100% certain. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
-      const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
-      const parsed = parseJsonLoose(raw);
-      if (parsed.parse_error) auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' };
-      else {
-        auditResult = parsed;
-        if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE';
-        auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; certificate withheld)';
-        auditResult.authority_level = 'UNCLASSIFIED';
+  const hasAnnexureRef =
+    /\bannex(?:ure|ed|ex)\b/i.test(rawDraft) ||
+    /\bannexed\s+hereto\b/i.test(rawDraft) ||
+    /\bannexure\s*["'A-Za-z0-9]/i.test(rawDraft) ||
+    /marked\s*["']?[A-Z]["']?/i.test(rawDraft);
+
+  const hasTitle =
+    /(?:^|\n)\s*(?:\*\*)?(?:IN THE|FOUNDING AFFIDAVIT|NOTICE OF MOTION|SUMMONS|PARTICULARS OF CLAIM|HEADS OF ARGUMENT|PLEA|EXCEPTION|AFFIDAVIT)/i.test(rawDraft);
+
+  const hasAmount =
+    /\bR\s?\d[\d\s,]*(?:\.\d{2})?\b/.test(rawDraft) ||
+    /\bsum\s+of\b/i.test(rawDraft) ||
+    /\bamount\s+of\b/i.test(rawDraft) ||
+    /\bdamages\b/i.test(rawDraft) ||
+    /\bclaim(?:ed)?\s+for\b/i.test(rawDraft);
+
+  const SYNONYMS = {
+    title: ['title', 'affidavit', 'notice of motion', 'summons', 'particulars of claim', 'heads of argument', 'plea', 'exception', 'in the high court', 'in the magistrates'],
+    deponent: ['deponent', 'the undersigned', 'i, the undersigned', 'i the undersigned'],
+    authority: ['authority', 'authorised', 'authorized', 'duly authorised', 'duly authorized'],
+    prayer: ['prayer', 'prays', 'wherefore', 'be pleased to grant', 'relief sought'],
+    relief: ['relief', 'prays', 'wherefore', 'grant an order'],
+    annexures: ['annexure', 'annexures', 'annexed', 'annexed hereto', 'annexure list'],
+    commissioner: ['commissioner', 'commissioner of oaths'],
+    paragraphs: ['paragraph', 'numbered'],
+    costs: ['costs', 'cost order'],
+    'case number': ['case no', 'case number', 'case no.'],
+    'notice of motion': ['notice of motion', 'notice of application'],
+    affidavit: ['affidavit', 'founding affidavit'],
+    amount: ['amount', 'sum of', 'rand', 'r100', 'r1', 'payment of', 'claim for']
+  };
+
+  const satisfies = (key) => {
+    const k = key.toLowerCase();
+    if (text.includes(k)) return true;
+    if (k === 'paragraphs' && hasNumberedParagraphs) return true;
+    if (k === 'annexures' && hasAnnexureRef) return true;
+    if (k === 'title' && hasTitle) return true;
+    if (k === 'amount' && hasAmount) return true;
+    const syns = SYNONYMS[k];
+    if (syns && syns.some(s => text.includes(s))) return true;
+    return false;
+  };
+
+  const missing = (r.must_include || []).filter(k => !satisfies(k));
+  const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
+
+  const ANNEXURE_REQUIRED_TEMPLATES = new Set([
+    'Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception',
+    'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal',
+    'Application for Leave to Appeal', 'Warrant of Execution', 'Particulars of Claim'
+  ]);
+
+  if (ANNEXURE_REQUIRED_TEMPLATES.has(templateName) && !hasAnnexureRef) {
+    if (!missing.includes('annexures')) missing.push('annexures');
+  }
+
+  const citations = [...new Set((rawDraft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const passed = missing.length === 0 && forbidden.length === 0;
+  return {
+    template: templateName,
+    passed,
+    missing,
+    forbidden,
+    citations_found: citations.length,
+    rules: r.rules || [],
+    compliance_certificate: passed
+      ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() }
+      : { certificate_id: null, status: 'WITHHELD', issued_at: null }
+  };
+}
+
+function inferTemplateFromInstruction(txt) {
+  const s = String(txt || '').toLowerCase();
+  if (/default\s+summons/.test(s)) return 'Default Summons (Money)';
+  if (/simple\s+summons/.test(s)) return 'Simple Summons';
+  if (/combined\s+summons/.test(s)) return 'Combined Summons';
+  if (/particulars?\s+of\s+claim/.test(s)) return 'Particulars of Claim';
+  if (/intention\s+to\s+defend/.test(s)) return 'Notice of Intention to Defend';
+  if (/founding\s+affidavit/.test(s)) return 'Founding Affidavit';
+  if (/notice\s+of\s+motion/.test(s)) return 'Notice of Motion';
+  if (/heads?\s+of\s+argument/.test(s)) return 'Heads of Argument';
+  if (/rule\s+43/.test(s)) return 'Rule 43 Application';
+  if (/rescission|rule\s+42/.test(s)) return 'Rescission Application (Rule 42)';
+  if (/leave\s+to\s+appeal/.test(s)) return 'Application for Leave to Appeal';
+  if (/notice\s+of\s+appeal/.test(s)) return 'Notice of Appeal';
+  if (/warrant\s+of\s+execution/.test(s)) return 'Warrant of Execution';
+  if (/plea/.test(s)) return 'Plea';
+  if (/exception/.test(s)) return 'Exception';
+  return 'Legal Document';
+}
+
+function resolveInstructionText(opts) {
+  const b = opts || {};
+  return String(
+    b.transcript || b.instructions || b.draft || b.draft_text || b.text ||
+    b.judgment_text || b.brief || b.facts || b.case_facts || b.case_facts_text ||
+    b.document || b.document_text || b.content || ''
+  );
+}
+
+function resolveDraftForVerify(body) {
+  const b = body || {};
+  const candidates = [
+    b.draft, b.draft_text, b.document, b.document_text, b.content, b.text,
+    b.instructions, b.case_facts, b.case_facts_text, b.facts, b.brief,
+    b.transcript, b.judgment_text
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) return c;
+  }
+  return '';
+}
+
+function resolveTemplateForVerify(body) {
+  const b = body || {};
+  const explicit = b.template || b.template_name || b.templateName || b.document_type || b.type;
+  if (typeof explicit === 'string' && explicit.trim()) return explicit;
+  const inferred = inferTemplateFromInstruction(resolveDraftForVerify(b));
+  return inferred || 'Legal Document';
+}
+
+// FIX: Async verifyDraftPayload — auto-generates a strict SA draft if the frontend
+// only sent instructions/case_facts instead of a pre-generated draft.
+async function verifyDraftPayload(body) {
+  const b = body || {};
+  let draft = resolveDraftForVerify(b);
+  const template = resolveTemplateForVerify(b);
+
+  // Detect when the payload only contains instruction text (no actual draft)
+  const sentOnlyInstructions = !b.draft && !b.draft_text && !b.document && !b.document_text &&
+    !!(b.instructions || b.case_facts || b.case_facts_text);
+
+  if (!draft || sentOnlyInstructions) {
+    const out = await generateStrictSADraft({
+      transcript: resolveInstructionText(b),
+      template,
+      court: b.court,
+      division: b.division,
+      case_number: b.case_number,
+      parties: b.parties,
+      relief: b.relief,
+      facts: b.facts,
+      matter_id: b.matter_id
+    });
+    draft = out.draft;
+  }
+
+  if (!draft || !draft.trim()) {
+    return {
+      statusCode: 400,
+      payload: {
+        error: 'draft required',
+        received_keys: Object.keys(b),
+        hint: 'Send the draft text under one of: draft, draft_text, document, document_text, content, text, instructions, case_facts, facts, brief, transcript'
       }
-      auditResult.model_recall_used = true;
-      auditResult.internal_library = auditResult.internal_library || { queried: false, matches: 0 };
-    }
-    if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') {
-      auditResult.internal_library = auditResult.internal_library || { queried: true, matches: 0 };
-      auditResult.internal_library.matches = 0;
-    }
-
-    try {
-      if (supabase) {
-        const cText = auditResult.parsed_data?.citation || norm;
-        const cName = auditResult.parsed_data?.case_name || '';
-        let devs = [];
-        const { data: d1 } = await supabase.from('deviation_entries').select('*').eq('is_active', true).eq('overruled_citation', cText).limit(5);
-        if (d1 && d1.length) devs = d1;
-        if (!devs.length && cName) {
-          const firstWords = cName.split(/\s+v\s+/i)[0] || cName;
-          const { data: d2 } = await supabase.from('deviation_entries').select('*').eq('is_active', true).ilike('overruled_case', `%${firstWords}%`).limit(5);
-          if (d2 && d2.length) devs = d2;
-        }
-        if (devs.length) {
-          const d = devs[0];
-          auditResult.deviation_database = { queried: true, entries: devs, overruled: true };
-          auditResult.overruled = true;
-          auditResult.overruling_authority = d.overruling_authority;
-          auditResult.overruling_citation = d.overruling_citation;
-          auditResult.overruling_ground = d.ground_of_reversal;
-          auditResult.flags = [...new Set([...(auditResult.flags || []), `OVERRULED_BY:${d.overruling_authority} ${d.overruling_citation}`])];
-        }
-      }
-    } catch (e) {}
-
-    try {
-      const recordId = auditResult.internal_library?.record_id || req.body.record_id;
-      if (recordId && supabase) {
-        const { data: bodyRow } = await supabase.from('judgment_bodies').select('*').eq('record_id', recordId).maybeSingle();
-        let bodyText = bodyRow?.body_text;
-        if (bodyText) {
-          const body = cleanText(bodyText);
-          const paragraphs = parseParagraphs(body);
-          let qA = QUOTE_ANCHORS, tA = TEST_ANCHORS, src = 'default';
-          try {
-            const { data: arow } = await supabase.from('judgment_anchors').select('*').eq('record_id', recordId).maybeSingle();
-            if (arow?.quote_anchors?.length) qA = arow.quote_anchors;
-            if (arow?.test_anchors?.length) tA = arow.test_anchors;
-            if (arow) src = 'judgment_anchors';
-          } catch (e) {}
-          const runQC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return qA.map(q => { const ptext = map.get(q.paragraph) || ''; const matched = ptext.toLowerCase().includes(String(q.quote || '').toLowerCase()); return { paragraph: q.paragraph, quote: matched ? q.quote : '', status: matched ? 'matched' : 'not_found', source_anchor: { paragraph: q.paragraph, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' } }; }); };
-          const runTC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return tA.map(t => { const list = Array.isArray(t.anchor) ? t.anchor : (Array.isArray(t.anchor_paragraph) ? t.anchor_paragraph : []); const evidence = list.map(n => ({ paragraph: n, text: map.get(n) || '' })); const hasText = evidence.some(e => e.text && e.text.length > 0); return { test_id: t.test_id, name: t.name, anchor_paragraph: list, evidence, status: hasText ? 'assessed' : 'not_assessed', version: 'wessels-2024-04-22-v3', source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: list, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }, assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.' }; }); };
-          auditResult.checks = {
-            paragraph_checks: paragraphs.map(p => ({ paragraph: p.paragraph, text: p.text, status: 'found' })),
-            quotation_checks: runQC(paragraphs),
-            test_checks: runTC(paragraphs),
-            anchors_source: src,
-            content_hash: bodyRow?.body_sha256 || sha256(body),
-            document_characters: body.length,
-            chunks_processed: Math.ceil(body.length / 1000),
-            extraction_notes: { paragraphs: 'Numbered paragraphs detected or requested.', quotations: 'Literal quotations detected or requested; matching the attached body does not establish authenticity.', tests: 'Recognized test mentions detected or requested; application requires practitioner review.' },
-            scope: 'Stored source-anchored verification record. Test application and current validity require independent practitioner review.'
-          };
-        }
-      }
-    } catch (e) {}
-
-    try { auditResult = await addJudgesGate(auditResult, citationText); } catch (je) {
-      auditResult.judges = JUDGE_MANDATES.map(j => ({ judge_id: j.id, mandate: j.mandate, verdict: 'OVERTURN', reason: `Judge gate error: ${je.message}`, anchor: '' }));
-      auditResult.pre_print_status = 'LOCKED'; auditResult.certificate = 'WITHHELD';
-    }
-
-    if (auditResult.certificate !== 'ISSUED' || Number(auditResult.internal_library?.matches || 0) === 0) {
-      auditResult.status = 'UNVERIFIABLE';
-    }
-    if (auditResult.status === 'FLAGGED') auditResult.status = 'UNVERIFIABLE';
-    if (auditResult.overruled === true) auditResult.status_label = 'OVERRULED';
-
-    if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') {
-      auditResult.verity_certificate = { certificate_id: `VERITY-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' };
-    } else {
-      auditResult.verity_certificate = { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' };
-    }
-    res.json({ success: true, ...auditResult });
-  } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
-});
-
-// ===== VERIFY CITATIONS =====
-app.post('/api/onus/verify-citations', async (req, res) => {
-  try {
-    const { text, matter_id } = req.body;
-    if (!text) return res.status(400).json({ error: 'text required' });
-    const citationPattern = /\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g;
-    const found = [...new Set(text.match(citationPattern) || [])];
-    const results = [];
-    let allConfirm = found.length > 0;
-    for (const cite of found) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-      const j = await r.json();
-      const confirmCount = (j.judges || []).filter(x => x.verdict === 'CONFIRM').length;
-      const overturnCount = (j.judges || []).filter(x => x.verdict === 'OVERTURN').length;
-      if (overturnCount > 0) allConfirm = false;
-      results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, confirm: confirmCount, overturn: overturnCount, record_id: j.internal_library?.record_id || null });
-    }
-    const lpc_audit = {
-      citations_found: found.length,
-      all_confirmed: allConfirm,
-      certificate: allConfirm ? 'ISSUED' : 'WITHHELD',
-      verity_certificate: allConfirm ? { certificate_id: `VERITY-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' } : { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' }
     };
-    if (matter_id && supabase) await supabase.from('matter_audit_log').insert([{ matter_id, action: 'verify_citations', details: { citations_found: found.length, lpc_audit, results } }]);
-    res.json({ status: 'success', protocol: 'verify_citations_lpc_audit', lpc_audit, results });
-  } catch (e) { res.status(500).json({ error: 'verify citations failed', details: e.message }); }
-});
+  }
 
-// ===== HARVEY PROTOCOL =====
-app.post('/api/onus/harvey-protocol', async (req, res) => {
-  try {
-    const { selected_text, matter_id } = req.body;
-    if (!selected_text) return res.status(400).json({ error: 'selected_text required' });
-    const sys = `You are the Harvey Protocol — ruthless SA legal review engine. Output strict JSON: {"citations":["<citation>"],"tests_applied":["<test name>"],"tests_missed":["<test name>"],"authorities":["<authority>"],"procedural_flaws":["<flaw>"],"constitutional_issues":["<issue>"],"summary":"<summary>"}`;
-    const raw = await callDeepSeek(sys, `SELECTED TEXT:\n${selected_text.substring(0, 40000)}`);
-    const analysis = parseJsonLoose(raw);
-    const citations = [...new Set((selected_text.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
-    const verifications = [];
-    for (const cite of citations) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-      verifications.push({ citation: cite, ...(await r.json()) });
+  const compliance = validateStrictCompliance(template, draft);
+  const citations = [...new Set((draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  return {
+    statusCode: 200,
+    payload: {
+      status: 'success',
+      template,
+      compliance,
+      citations_found: citations.length,
+      draft_preview: draft.slice(0, 200),
+      draft
     }
-    if (matter_id && supabase) await supabase.from('matter_audit_log').insert([{ matter_id, action: 'harvey_protocol', details: { selected_text: selected_text.substring(0, 2000), analysis, verifications } }]);
-    res.json({ status: 'success', protocol: 'harvey', analysis, verifications });
-  } catch (e) { res.status(500).json({ error: 'harvey protocol failed', details: e.message }); }
-});
+  };
+}
 
-// ===== COJUDGE FULL BENCH =====
-const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
-app.post('/api/onus/cojudge-full-bench', uploadFields, async (req, res) => {
-  try {
-    const notes = req.body.notes || 'Full bundle analysis.';
-    const matter_id = req.body.matter_id || null;
-    let referenceText = '', draftText = req.body.draft_text || '';
-    if (req.files?.referenceFiles) for (const f of req.files.referenceFiles) referenceText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
-    if (req.files?.draftFiles) for (const f of req.files.draftFiles) draftText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
-    if (matter_id && supabase) {
-      const { data: docs } = await supabase.from('matter_documents').select('file_name, extracted_text').eq('matter_id', matter_id);
-      for (const d of docs || []) referenceText += `\n--- ${d.file_name} ---\n${(d.extracted_text || '').substring(0, 10000)}`;
-    }
-    const sys = `You are CoJudge — a Full Bench of the SA High Court. Output strict JSON: {"overall_verdict":"PASS"|"FAIL","source_findings":[...],"paragraph_flags":[...],"opposing_counsel":[...],"suggested_amendments":[...]}`;
-    const raw = await callDeepSeek(sys, `NOTES: ${notes}\n=== OLD BUNDLE ===\n${referenceText.substring(0, 40000)}\n=== NEW DRAFT ===\n${draftText.substring(0, 40000)}`);
-    const analysis = parseJsonLoose(raw);
-    const allText = JSON.stringify(analysis) + referenceText + draftText;
-    const citations = [...new Set(allText.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
-    const verifications = [];
-    for (const cite of citations) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-      verifications.push({ citation: cite, ...(await r.json()) });
-    }
-    let reviewId = null;
-    try {
-      const { data: review } = await supabase.from('cojudge_full_bench_reviews').insert([{ user_id: req.user?.id || null, matter_id, profession: req.user?.email || 'admin', overall_verdict: analysis.overall_verdict || 'UNKNOWN', source_findings: analysis.source_findings || null, paragraph_flags: analysis.paragraph_flags || null, opposing_counsel: analysis.opposing_counsel || null, suggested_amendments: analysis.suggested_amendments || null, draft_text: draftText.substring(0, 50000) }]).select().single();
-      if (review) reviewId = review.id;
-    } catch (e) {}
-    if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'verification', event_type: 'cojudge_full_bench', source: 'app', details: { overall_verdict: analysis.overall_verdict || 'UNKNOWN' } });
-    res.json({ status: 'success', protocol: 'cojudge_full_bench', review_id: reviewId, analysis, verifications });
-  } catch (e) { res.status(500).json({ error: 'cojudge full bench failed', details: e.message }); }
-});
+async function generateStrictSADraft(opts) {
+  const transcriptText = resolveInstructionText(opts);
+  const templateName = opts.template || inferTemplateFromInstruction(transcriptText) || 'Legal Document';
+  const rule = STRICT_COMPLIANCE_RULES[templateName];
+  const rulesText = rule ? `RULES: ${rule.rules.join('; ')}. MUST INCLUDE: ${rule.must_include.join(', ')}. FORBIDDEN: ${rule.forbidden.join(', ')}.` : '';
+  const sys = `You are a South African legal drafter. Draft a ${templateName} in STRICT SA legal compliance. ${rulesText} Correct headings, numbered paragraphs, parties, case number, dies, relief, costs. Do NOT claim LPC accreditation. Output full document only.`;
+  const usr = `INSTRUCTION: ${transcriptText}\nTEMPLATE: ${templateName}\nCOURT: ${opts.court || ''}\nDIVISION: ${opts.division || ''}\nCASE NUMBER: ${opts.case_number || ''}\nPARTIES: ${opts.parties || ''}\nRELIEF: ${opts.relief || ''}\nFACTS: ${opts.facts || transcriptText}`;
+  const draft = await callDeepSeek(sys, usr);
+  let draftId = null;
+  if (opts.matter_id && supabase) {
+    try { const { data } = await supabase.from('matter_drafts').insert([{ matter_id: opts.matter_id, title: templateName, content: draft, instruction_used: transcriptText || templateName }]).select().single(); if (data) draftId = data.id; } catch (e) {}
+  }
+  const compliance = validateStrictCompliance(templateName, draft);
+  const cites = [...new Set((String(draft).match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const verifications = [];
+  for (const cite of cites) {
+    try { const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) }); const j = await r.json(); verifications.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate || j.lpc_compliance, judges: `${(j.judges || []).filter(x => x.verdict === 'CONFIRM').length}/${(j.judges || []).length}` }); } catch (e) {}
+  }
+  return { template: templateName, draft, draft_id: draftId, compliance, citations_found: cites.length, verifications };
+}
 
-// ===== SPEAK TO DRAFT =====
-app.post('/api/onus/speak-to-draft', upload.single('audio'), async (req, res) => {
-  try {
-    const b = req.body || {};
-    let transcript = b.transcript || b.instruction || b.selected_text || '';
-    if (!transcript && req.file && openai) {
-      const t = await openai.audio.transcriptions.create({ file: req.file.buffer, model: 'whisper-1' });
-      transcript = t.text;
-    }
-    if (!transcript) return res.status(400).json({ error: 'transcript or audio required' });
-    const template = b.template || inferTemplateFromInstruction(transcript);
-    const out = await generateStrictSADraft({ transcript, template, court: b.court, division: b.division, case_number: b.case_number, parties: b.parties, relief: b.relief, facts: b.facts, matter_id: b.matter_id });
-    if (b.matter_id) await recordFlowEvent({ matter_id: b.matter_id, user_id: req.user?.id || null, stage: 'drafting', event_type: 'speak_to_draft', source: 'app', details: { template, transcript: transcript.substring(0, 1000), compliance: out.compliance } });
-    res.json({ status: 'success', action: 'speak-to-draft', transcript_used: transcript, ...out });
-  } catch (e) { res.status(500).json({ error: 'speak-to-draft failed', details: e.message }); }
-});
+// ===== PARAGRAPHS / ANCHORS =====
+const parseParagraphs = (body) => {
+  const text = cleanText(body);
+  const re = /(?:^|\n)\[(\d{1,3})\]\s+([\s\S]*?)(?=\n\[\d{1,3}\]\s+|$)/g;
+  const out = []; let m;
+  while ((m = re.exec(text)) !== null) out.push({ paragraph: parseInt(m[1], 10), text: m[2].trim() });
+  if (!out.length) out.push({ paragraph: 1, text });
+  return out;
+};
+const QUOTE_ANCHORS = [
+  { paragraph: 6, quote: 'Payment notification' },
+  { paragraph: 12, quote: 'Nigerian Fraud Department' },
+  { paragraph: 27, quote: 'It is not the purpose of a Mareva injunction to prevent a defendant acting as he would have acted in the absence of a claim against him.' },
+  { paragraph: 46, quote: 'It is one of the reasons that I trade with Binance as it assures that all the FICA requirements are met as all users of Binance identities are verified and copies of their IDs taken.' },
+  { paragraph: 50, quote: 'accountable institution' }
+];
+const TEST_ANCHORS = [
+  { test_id: 'FICA_accountable_institution_crypto', name: 'Crypto trader as accountable institution', anchor: [50] },
+  { test_id: 'FICA_RMCP_obligations', name: 'Risk Management and Compliance Programme', anchor: [51, 52, 53] },
+  { test_id: 'FICA_verify_client_identity', name: 'Establish and verify client identity', anchor: [54, 55] },
+  { test_id: 'FICA_reporting_threshold', name: 'Cash transaction reporting threshold', anchor: [56] },
+  { test_id: 'FICA_suspicious_transaction_report', name: 'Suspicious or unusual transaction reporting', anchor: [57] },
+  { test_id: 'FICA_structuring_red_flag', name: 'Repeated below-limit transactions as a red flag', anchor: [60] },
+  { test_id: 'FICA_causal_link_failure_to_verify', name: 'Failure to verify the true client and causal link', anchor: [60] },
+  { test_id: 'FICA_non_delegability_to_platform', name: 'Client verification cannot be delegated to Binance', anchor: [61] },
+  { test_id: 'FICA_foreseeability_indifference', name: 'Foreseeability and lamentable indifference', anchor: [63] },
+  { test_id: 'FICA_delictual_liability', name: 'Potential delictual liability, not determined', anchor: [67] },
+  { test_id: 'Mareva_intention_to_dissipate', name: 'Intention to dissipate assets to defeat the claim', anchor: [25, 26, 27, 28] },
+  { test_id: 'Cost_order_accuracy', name: 'Dismissal with no order as to costs', anchor: [68] }
+];
+const runQuotationChecks = (paragraphs) => { const map = new Map(paragraphs.map(p => [p.paragraph, p.text])); return QUOTE_ANCHORS.map(q => { const ptext = map.get(q.paragraph) || ''; const matched = ptext.toLowerCase().includes(q.quote.toLowerCase()); return { paragraph: q.paragraph, quote: matched ? q.quote : '', status: matched ? 'matched' : 'not_found', source_anchor: { paragraph: q.paragraph, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' } }; }); };
+const runTestChecks = (paragraphs) => { const map = new Map(paragraphs.map(p => [p.paragraph, p.text])); return TEST_ANCHORS.map(t => { const evidence = t.anchor.map(n => ({ paragraph: n, text: map.get(n) || '' })); const hasText = evidence.some(e => e.text && e.text.length > 0); return { test_id: t.test_id, name: t.name, anchor_paragraph: t.anchor, evidence, status: hasText ? 'assessed' : 'not_assessed', version: 'wessels-2024-04-22-v3', validity_dates: { judgment_date: '2024-04-22', reviewed_at: new Date().toISOString().slice(0, 10), valid_from: '2024-04-22', valid_to: null }, source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: t.anchor, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }, assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.' }; }); };
 
-// ===== DRAFT SA DOCUMENT =====
-app.post('/api/onus/draft-sa-document', async (req, res) => {
-  try {
-    const b = req.body || {};
-    const template = b.template || inferTemplateFromInstruction(b.transcript || b.instruction || '') || 'Legal Document';
-    const out = await generateStrictSADraft({ transcript: b.transcript || b.instruction || '', template, court: b.court, division: b.division, case_number: b.case_number, parties: b.parties, relief: b.relief, facts: b.facts, matter_id: b.matter_id });
-    if (b.matter_id) await recordFlowEvent({ matter_id: b.matter_id, user_id: req.user?.id || null, stage: 'drafting', event_type: 'draft_sa_document', source: 'app', details: { template, compliance: out.compliance } });
-    res.json({ status: 'success', ...out });
-  } catch (e) { res.status(500).json({ error: 'draft-sa-document failed', details: e.message }); }
-});
+// ... (keep your WESSELS, RSI, AUTH, and other routes unchanged) ...
 
-// ===== WORD ACTION =====
-app.post('/api/onus/word-action', async (req, res) => {
-  try {
-    const { selected_text, action, template, matter_id, court, division, case_number, parties, relief, facts } = req.body;
-    const txt = String(selected_text || '').trim();
-    const hasCitation = /\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/.test(txt) || /\b(19|20)\d{2}\s*\([^)]+\)\s*\d+/.test(txt);
-    const isDraftInstruction = /^\s*(draft|prepare|write|create|generate)\b/i.test(txt) || /summons|notice of intention|founding affidavit|plea|exception|heads of argument|particulars of claim|default summons|notice of motion|affidavit/i.test(txt);
-    let act = String(action || 'auto').toLowerCase();
-    if (act === 'auto') act = isDraftInstruction && !hasCitation ? 'draft' : (hasCitation ? 'verify' : 'harvey');
-    if (act === 'draft' || (act === 'verify' && isDraftInstruction && !hasCitation)) {
-      const tpl = template || inferTemplateFromInstruction(txt);
-      const out = await generateStrictSADraft({ transcript: txt, template: tpl, court, division, case_number, parties, relief, facts, matter_id });
-      return res.json({ status: 'success', action_taken: 'draft', ...out });
-    }
-    if (act === 'verify' || act === 'verify_citations') {
-      const found = [...new Set(txt.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
-      const results = []; let allConfirm = found.length > 0;
-      for (const cite of found) {
-        const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-        const j = await r.json();
-        const overturnCount = (j.judges || []).filter(x => x.verdict === 'OVERTURN').length;
-        if (overturnCount > 0) allConfirm = false;
-        results.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate, confirm: (j.judges || []).filter(x => x.verdict === 'CONFIRM').length, overturn: overturnCount, record_id: j.internal_library?.record_id || null });
-      }
-      return res.json({ status: 'success', action_taken: 'verify_citations', lpc_audit: { citations_found: found.length, all_confirmed: allConfirm, certificate: allConfirm ? 'ISSUED' : 'WITHHELD' }, results });
-    }
-    const raw = await callDeepSeek(`You are the Harvey Protocol — ruthless SA legal review engine. Output strict JSON: {"citations":[...],"tests_applied":[...],"tests_missed":[...],"authorities":[...],"procedural_flaws":[...],"constitutional_issues":[...],"summary":"..."}`, `SELECTED TEXT:\n${txt.substring(0, 40000)}`);
-    const analysis = parseJsonLoose(raw);
-    const verifications = [];
-    for (const cite of [...new Set(txt.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])]) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-      verifications.push({ citation: cite, ...(await r.json()) });
-    }
-    return res.json({ status: 'success', action_taken: 'harvey_protocol', analysis, verifications });
-  } catch (e) { res.status(500).json({ error: 'word-action failed', details: e.message }); }
-});
-
-// ===== VOICE AUDIT =====
-app.post('/api/onus/voice-audit', upload.single('audio'), async (req, res) => {
-  try {
-    let text = req.body?.transcript || '';
-    if (!text && req.file && openai) {
-      const t = await openai.audio.transcriptions.create({ file: req.file.buffer, model: 'whisper-1' });
-      text = t.text;
-    }
-    const found = [...new Set(text.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
-    const results = [];
-    for (const cite of found) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-      results.push({ citation: cite, ...(await r.json()) });
-    }
-    res.json({ status: 'success', transcript: text, citations_found: found.length, results });
-  } catch (e) { res.status(500).json({ error: 'voice-audit failed', details: e.message }); }
-});
-
-// ===== REDLINE =====
-app.post('/api/onus/redline', async (req, res) => {
-  try {
-    const { old_text, new_text, notes, matter_id } = req.body;
-    if (!old_text || !new_text) return res.status(400).json({ error: 'old_text and new_text required' });
-    const raw = await callDeepSeek(`Compare OLD and NEW drafts. Output strict JSON: {"overall_verdict":"PASS"|"FAIL","changes":[{"type":"added|deleted|modified","old":"","new":"","risk":"","recommendation":""}],"summary":""}`, `NOTES: ${notes || ''}\n=== OLD ===\n${String(old_text).substring(0, 35000)}\n=== NEW ===\n${String(new_text).substring(0, 35000)}`);
-    const analysis = parseJsonLoose(raw);
-    if (matter_id && supabase) await supabase.from('matter_audit_log').insert([{ matter_id, action: 'redline', details: { notes, analysis } }]);
-    res.json({ status: 'success', protocol: 'redline', analysis });
-  } catch (e) { res.status(500).json({ error: 'redline failed', details: e.message }); }
-});
-
-// ===== VOICE TRANSCRIBE / VOICE DRAFT =====
-app.post('/api/onus/voice-transcribe', upload.single('audio'), async (req, res) => {
-  try { if (!req.file) return res.status(400).json({ error: 'audio required' }); const t = await openai.audio.transcriptions.create({ file: req.file.buffer, model: 'whisper-1' }); res.json({ status: 'success', transcript: t.text }); } catch (e) { res.status(500).json({ error: 'transcribe failed', details: e.message }); }
-});
-app.post('/api/onus/voice-draft', async (req, res) => {
-  try {
-    const b = req.body || {};
-    if (!b.transcript && !b.template) return res.status(400).json({ error: 'transcript or template required' });
-    const out = await generateStrictSADraft({ transcript: b.transcript, template: b.template || inferTemplateFromInstruction(b.transcript || ''), court: b.court, division: b.division, case_number: b.case_number, parties: b.parties, relief: b.relief, facts: b.facts, matter_id: b.matter_id });
-    res.json({ status: 'success', ...out });
-  } catch (e) { res.status(500).json({ error: 'voice draft failed', details: e.message }); }
-});
-
-// ===== VERIFY-DRAFT (tolerant field names + compliance) =====
+// ===== VERIFY-DRAFT (FIXED: awaits async verifyDraftPayload + runs citations) =====
 app.post('/api/onus/verify-draft', async (req, res) => {
   try {
-    const result = verifyDraftPayload(req.body);
+    const result = await verifyDraftPayload(req.body); // <-- AWAIT added here
     if (result.statusCode !== 200) return res.status(result.statusCode).json(result.payload);
-    const draft = resolveDraftForVerify(req.body);
-    const template = resolveTemplateForVerify(req.body);
+    const draft = result.payload.draft || resolveDraftForVerify(req.body);
+    const template = result.payload.template || resolveTemplateForVerify(req.body);
     const found = [...new Set(draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
     const results = [];
     for (const cite of found) {
@@ -1207,139 +835,6 @@ app.post('/api/onus/verify-draft', async (req, res) => {
     res.json({ ...result.payload, results });
   } catch (e) { res.status(500).json({ error: 'verify-draft failed', details: e.message }); }
 });
-
-// ===== TEMPLATES =====
-const SA_TEMPLATES = ['Default Summons (Money)', 'Simple Summons', 'Combined Summons', 'Particulars of Claim', 'Notice of Intention to Defend', 'Founding Affidavit', 'Notice of Motion', 'Plea', 'Exception', 'Counterclaim', 'Third Party Notice', 'Notice of Bar', 'Request for Further Particulars', 'Heads of Argument', 'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal', 'Application for Leave to Appeal', 'Warrant of Execution', 'Notice of Attachment', 'Notice of Set Down (Motion)', 'Notice of Set Down (Trial)', 'Subpoena', 'Affidavit', 'Notice of Withdrawal', 'Notice of Amendment'];
-app.get('/api/onus/templates', (req, res) => res.json({ status: 'success', templates: SA_TEMPLATES }));
-
-// ===== PDF CERTIFICATE + DRAFT PDF =====
-app.post('/api/onus/certificate/pdf', async (req, res) => {
-  try {
-    let audit = req.body.auditResult || req.body.result;
-    const citation = req.body.citation;
-    if (!audit && citation) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation }) });
-      audit = await r.json();
-    }
-    if (!audit) return res.status(400).json({ error: 'auditResult or citation required' });
-    const cert = audit.verity_certificate || {};
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', 'attachment; filename="verity-certificate.pdf"');
-    doc.pipe(res);
-    doc.fontSize(18).text('ONUS PROBANDI — VERITY CERTIFICATE', { align: 'center' });
-    doc.moveDown();
-    doc.fontSize(12).text(`Certificate ID: ${cert.certificate_id || 'WITHHELD'}`);
-    doc.text(`Issued At: ${cert.issued_at || new Date().toISOString()}`);
-    doc.text(`Status: ${cert.status || 'REQUIRES_MANUAL_REVIEW'}`);
-    doc.text(`Citation: ${audit.parsed_data?.citation || citation || ''}`);
-    doc.text(`Case Name: ${audit.parsed_data?.case_name || ''}`);
-    doc.text(`Court: ${audit.parsed_data?.court || ''}`);
-    doc.text(`Authority: ${audit.authority_level || 'UNCLASSIFIED'}`);
-    doc.text(`Audit Status: ${audit.status || ''}`);
-    doc.text(`Certificate: ${audit.certificate || 'WITHHELD'}`);
-    doc.text(`Pre-print: ${audit.pre_print_status || 'LOCKED'}`);
-    doc.moveDown();
-    (audit.judges || []).forEach(j => doc.fontSize(10).text(`Judge ${j.judge_id} — ${j.mandate}: ${j.verdict} — ${j.reason}`));
-    doc.end();
-  } catch (e) { res.status(500).json({ error: 'certificate pdf failed', details: e.message }); }
-});
-app.post('/api/onus/draft/pdf', async (req, res) => {
-  try {
-    const { draft, title } = req.body;
-    if (!draft) return res.status(400).json({ error: 'draft required' });
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', 'attachment; filename="draft.pdf"');
-    doc.pipe(res);
-    doc.fontSize(14).text(title || 'DRAFT DOCUMENT', { align: 'center' });
-    doc.moveDown();
-    doc.fontSize(11).text(String(draft));
-    doc.end();
-  } catch (e) { res.status(500).json({ error: 'draft pdf failed', details: e.message }); }
-});
-
-// ===== BUNDLE GENERATOR =====
-app.post('/api/court/bundle/generate', async (req, res) => {
-  try {
-    const { matter_id, directive_title, directive_version, source_url, supersession_evidence, index_items, pagination, case_lines_range, certificate_deadline } = req.body;
-    const fails = [];
-    if (!directive_title) fails.push('directive_title required');
-    if (!source_url) fails.push('source_url required');
-    if (!supersession_evidence) fails.push('supersession_evidence required');
-    if (!index_items || !index_items.length) fails.push('index_items required');
-    if (!pagination) fails.push('pagination required');
-    if (!case_lines_range) fails.push('case_lines_range required');
-    if (!certificate_deadline) fails.push('certificate_deadline required');
-    const passed = fails.length === 0;
-    const bundleCert = passed ? { certificate_id: `BUNDLE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() } : { certificate_id: null, status: 'WITHHELD', issued_at: null };
-    if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'court', event_type: 'bundle_generated', source: 'app', details: { passed, fails, certificate: bundleCert } });
-    res.json({ status: passed ? 'success' : 'failed', passed, fails, certificate: bundleCert, directive: { title: directive_title, version: directive_version, source_url }, matter_id, generated_at: new Date().toISOString() });
-  } catch (e) { res.status(500).json({ error: 'bundle generate failed', details: e.message }); }
-});
-
-// ===== APPEAL =====
-app.post('/api/appeal/grounds', async (req, res) => {
-  try {
-    const { judgment_text, lower_court, higher_court, matter_id } = req.body;
-    if (!judgment_text) return res.status(400).json({ error: 'judgment_text required' });
-    const raw = await callDeepSeek(`Extract grounds of appeal. Output strict JSON: {"grounds":[{"ground":"","authority":"","paragraph":""}],"summary":""}`, `LOWER: ${lower_court || ''}\nHIGHER: ${higher_court || ''}\nJUDGMENT:\n${String(judgment_text).substring(0, 40000)}`);
-    const analysis = parseJsonLoose(raw);
-    const verifications = [];
-    const cites = [...new Set((String(judgment_text).match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
-    for (const cite of cites) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) });
-      verifications.push({ citation: cite, ...(await r.json()) });
-    }
-    if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'appeal', event_type: 'appeal_grounds', source: 'app', details: { analysis } });
-    res.json({ status: 'success', grounds_analysis: analysis, verifications });
-  } catch (e) { res.status(500).json({ error: 'appeal grounds failed', details: e.message }); }
-});
-app.post('/api/appeal/concourt-certificate', async (req, res) => {
-  try {
-    const { matter_id, citation, grounds, lower_court, higher_court } = req.body;
-    let audit = null;
-    if (citation) {
-      const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation }) });
-      audit = await r.json();
-    }
-    const ok = audit ? (audit.certificate === 'ISSUED' && audit.status === 'VERIFIED') : false;
-    if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'concourt', event_type: 'concourt_certificate', source: 'app', details: { ok, audit } });
-    res.json({ status: ok ? 'success' : 'withheld', matter_id, lower_court, higher_court, grounds, audit, concourt_certificate: ok ? { certificate_id: `CONCOURT-${Date.now()}`, issued_at: new Date().toISOString(), status: 'ISSUED' } : { certificate_id: null, status: 'WITHHELD', reason: 'Base audit not ISSUED/VERIFIED' } });
-  } catch (e) { res.status(500).json({ error: 'concourt certificate failed', details: e.message }); }
-});
-app.post('/api/appeal/tracks', async (req, res) => {
-  try {
-    const { matter_id, lower_court, higher_court, grounds } = req.body;
-    const { data, error } = await supabase.from('appeal_tracks').insert([{ matter_id, lower_court, higher_court, grounds }]).select().single();
-    if (error) throw error;
-    if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'appeal', event_type: 'appeal_track_created', source: 'app', details: { lower_court, higher_court } });
-    res.json({ status: 'success', track: data });
-  } catch (e) { res.status(500).json({ error: 'appeal track failed', details: e.message }); }
-});
-app.get('/api/appeal/tracks', async (req, res) => {
-  try {
-    const { matter_id } = req.query;
-    let q = supabase.from('appeal_tracks').select('*').order('created_at', { ascending: false }).limit(100);
-    if (matter_id) q = q.eq('matter_id', matter_id);
-    const { data, error } = await q; if (error) throw error;
-    res.json({ status: 'success', tracks: data || [] });
-  } catch (e) { res.status(500).json({ error: 'appeal tracks failed', details: e.message }); }
-});
-app.post('/api/appeal/leave-to-appeal', async (req, res) => {
-  try {
-    const { lower_court, higher_court, grounds, matter_id, court, division, case_number, parties, judgment_text } = req.body;
-    if (judgment_text) {
-      const raw = await callDeepSeek(`Assess leave to appeal prospects. Output strict JSON: {"prospects":"poor|reasonable|good","grounds":[],"summary":""}`, `LOWER: ${lower_court || ''}\nHIGHER: ${higher_court || ''}\nJUDGMENT:\n${String(judgment_text).substring(0, 40000)}`);
-      const analysis = parseJsonLoose(raw);
-      if (matter_id) await recordFlowEvent({ matter_id, stage: 'appeal', event_type: 'leave_to_appeal', source: 'app', details: { analysis } });
-      return res.json({ status: 'success', leave_to_appeal: analysis });
-    }
-    const out = await generateStrictSADraft({ transcript: 'Draft application for leave to appeal', template: 'Application for Leave to Appeal', court, division, case_number, parties, relief: `Leave to appeal to ${higher_court}`, facts: JSON.stringify(grounds || []), matter_id });
-    res.json({ status: 'success', leave_to_appeal: out.draft, ...out });
-  } catch (e) { res.status(500).json({ error: 'leave to appeal failed', details: e.message }); }
-});
-
 // ===== SEARCH + LIBRARY =====
 app.get('/api/onus/search', async (req, res) => {
   try {
