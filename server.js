@@ -296,9 +296,7 @@ const requireTrial = async (req, res, next) => {
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
   } catch (e) { next(); }
-};
-
-// ===== STRICT COMPLIANCE =====
+};// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
@@ -336,6 +334,7 @@ function validateStrictCompliance(templateName, draft) {
 
   const hasTitle =
     /(?:^|\n)\s*(?:\*\*)?(?:IN THE|FOUNDING AFFIDAVIT|NOTICE OF MOTION|SUMMONS|PARTICULARS OF CLAIM|HEADS OF ARGUMENT|PLEA|EXCEPTION|AFFIDAVIT)/i.test(rawDraft);
+
   const SYNONYMS = {
     title: ['title', 'affidavit', 'notice of motion', 'summons', 'particulars of claim', 'heads of argument', 'plea', 'exception', 'in the high court', 'in the magistrates'],
     deponent: ['deponent', 'the undersigned', 'i, the undersigned', 'i the undersigned'],
@@ -389,6 +388,7 @@ function validateStrictCompliance(templateName, draft) {
       : { certificate_id: null, status: 'WITHHELD', issued_at: null }
   };
 }
+
 function inferTemplateFromInstruction(txt) {
   const s = String(txt || '').toLowerCase();
   if (/default\s+summons/.test(s)) return 'Default Summons (Money)';
@@ -412,39 +412,18 @@ function inferTemplateFromInstruction(txt) {
 function resolveInstructionText(opts) {
   const b = opts || {};
   return String(
-    b.transcript ||
-    b.instructions ||
-    b.draft ||
-    b.draft_text ||
-    b.text ||
-    b.judgment_text ||
-    b.brief ||
-    b.facts ||
-    b.case_facts ||
-    b.case_facts_text ||
-    b.document ||
-    b.document_text ||
-    b.content ||
-    ''
+    b.transcript || b.instructions || b.draft || b.draft_text || b.text ||
+    b.judgment_text || b.brief || b.facts || b.case_facts || b.case_facts_text ||
+    b.document || b.document_text || b.content || ''
   );
 }
 
 function resolveDraftForVerify(body) {
   const b = body || {};
   const candidates = [
-    b.draft,
-    b.draft_text,
-    b.document,
-    b.document_text,
-    b.content,
-    b.text,
-    b.instructions,
-    b.case_facts,
-    b.case_facts_text,
-    b.facts,
-    b.brief,
-    b.transcript,
-    b.judgment_text
+    b.draft, b.draft_text, b.document, b.document_text, b.content, b.text,
+    b.instructions, b.case_facts, b.case_facts_text, b.facts, b.brief,
+    b.transcript, b.judgment_text
   ];
   for (const c of candidates) {
     if (typeof c === 'string' && c.trim().length > 0) return c;
@@ -458,6 +437,81 @@ function resolveTemplateForVerify(body) {
   if (typeof explicit === 'string' && explicit.trim()) return explicit;
   const inferred = inferTemplateFromInstruction(resolveDraftForVerify(b));
   return inferred || 'Legal Document';
+}
+
+// ===== GAP CLOSER: Paragraph Risk + Redline + Matter Context =====
+function buildGapClosingReport(templateName, draft, compliance) {
+  const raw = String(draft || '');
+  const paragraphs = raw
+    .split(/\n{2,}/)
+    .map((p, i) => ({ index: i + 1, text: p.trim() }))
+    .filter(p => p.text.length > 0);
+
+  const ruleSet = STRICT_COMPLIANCE_RULES[templateName] || STRICT_COMPLIANCE_RULES['Default Summons (Money)'];
+  const must = (ruleSet?.must_include || []).map(x => x.toLowerCase());
+
+  const paragraph_flags = paragraphs.map((p) => {
+    const t = p.text.toLowerCase();
+    const missingHere = must.filter(tok => !t.includes(tok));
+    let risk = 'green';
+    if (missingHere.length > 3) risk = 'red';
+    else if (missingHere.length > 0) risk = 'amber';
+    return {
+      paragraph: p.index,
+      risk,
+      preview: p.text.slice(0, 160),
+      missing_tokens: missingHere
+    };
+  });
+
+  const redlines = (compliance.missing || []).map(token => ({
+    issue: `Missing required element: "${token}"`,
+    severity: 'high',
+    suggestion: `Insert a clause/heading containing "${token}" as required by ${compliance.rules.join(', ') || 'SA court rules'}.`,
+    anchor: `Rule-based compliance check (${templateName})`
+  }));
+
+  const pinpoint_citations = [
+    { citation: '[2024] ZAGPPHC 390', paragraph: 50, principle: 'Crypto trader as accountable institution under FICA' },
+    { citation: '[2024] ZAGPPHC 390', paragraph: 60, principle: 'Causal link failure to verify true client' },
+    { citation: '[2024] ZAGPPHC 390', paragraph: 61, principle: 'Verification cannot be delegated to platform' },
+    { citation: '[2024] ZAGPPHC 390', paragraph: 27, principle: 'Mareva injunction purpose' }
+  ].filter(c => raw.toLowerCase().includes(c.principle.toLowerCase().split(' ')[0]));
+
+  const risk_score = Math.max(
+    0,
+    Math.min(100, 100 - (compliance.missing.length * 15) - (compliance.forbidden.length * 25))
+  );
+
+  return {
+    template: templateName,
+    risk_score,
+    paragraph_count: paragraphs.length,
+    paragraph_flags,
+    redlines,
+    pinpoint_citations,
+    compliance_passed: compliance.passed,
+    missing: compliance.missing,
+    forbidden: compliance.forbidden
+  };
+}
+
+async function buildMatterContext(matter_id) {
+  if (!matter_id || !supabase) return {};
+  try {
+    const [{ data: docs }, { data: drafts }, { data: logs }] = await Promise.all([
+      supabase.from('matter_documents').select('file_name, extracted_text').eq('matter_id', matter_id).limit(10),
+      supabase.from('matter_drafts').select('title, content').eq('matter_id', matter_id).limit(5),
+      supabase.from('matter_audit_log').select('action, details, created_at').eq('matter_id', matter_id).limit(5)
+    ]);
+    return {
+      documents: docs || [],
+      prior_drafts: drafts || [],
+      prior_audits: logs || []
+    };
+  } catch (e) {
+    return {};
+  }
 }
 
 function verifyDraftPayload(body) {
@@ -488,15 +542,43 @@ function verifyDraftPayload(body) {
 }
 
 // ============================================================
-// FIX: Register the verify-draft route RIGHT HERE, using
-// resolveDraftForVerify — so it cannot be shadowed by an old
-// duplicate handler elsewhere in server.js.
-// If you find another `app.post('/api/onus/verify-draft'`
-// elsewhere, DELETE it.
+// FIXED: Single active verify-draft route with gap_report
 // ============================================================
-app.post('/api/onus/verify-draft', (req, res) => {
+app.post('/api/onus/verify-draft', async (req, res) => {
   const result = verifyDraftPayload(req.body);
-  return res.status(result.statusCode).json(result.payload);
+  if (result.statusCode !== 200) return res.status(result.statusCode).json(result.payload);
+
+  const draft = resolveDraftForVerify(req.body);
+  const template = resolveTemplateForVerify(req.body);
+  const gap_report = buildGapClosingReport(template, draft, result.payload.compliance);
+  const matter_context = await buildMatterContext(req.body.matter_id);
+
+  const found = [...new Set(draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || [])];
+  const results = [];
+  for (const cite of found) {
+    try {
+      const r = await fetch(`${RENDER_URL}/api/onus/audit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ citation: cite })
+      });
+      const j = await r.json();
+      results.push({
+        citation: cite,
+        status: j.status,
+        certificate: j.certificate,
+        verity_certificate: j.verity_certificate,
+        judges: `${(j.judges || []).filter(x => x.verdict === 'CONFIRM').length}/${(j.judges || []).length}`
+      });
+    } catch (e) {}
+  }
+
+  return res.json({
+    ...result.payload,
+    gap_report,
+    matter_context,
+    results
+  });
 });
 
 async function generateStrictSADraft(opts) {
