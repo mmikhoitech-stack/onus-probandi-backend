@@ -608,6 +608,115 @@ const PROFESSION_TOOLS_MAP = {
     { slug: 'judgment-draft', name: 'Draft Judgment', endpoint: '/api/judges/draft-judgment' },
     { slug: 'judicial-errors', name: 'Judicial Error Register', endpoint: '/api/court/judges-errors' },
     { slug: 'audit-citation', name: 'Citation Audit', endpoint: '/api/onus/audit' }
+  ],// ===== RSI HELPERS (restored) =====
+const RSI_VALID_BINDING = ['historical', 'full_authority', 'proposed'];
+const RSI_VALID_LICENCE = ['public_domain', 'licensed', 'restricted', 'unknown', 'open_access', 'open_web'];
+
+function inferTemporalEra(year) {
+  if (!year) return null;
+  const y = parseInt(year, 10);
+  if (y >= 1652 && y <= 1799) return 'ROMAN_DUTCH';
+  if (y >= 1800 && y <= 1909) return 'BRITISH_COLONIAL';
+  if (y >= 1910 && y <= 1960) return 'UNION_1910';
+  if (y >= 1961 && y <= 1993) return 'REPUBLIC_1961';
+  if (y >= 1994 && y <= 1995) return 'POST_CONSTITUTION_1994';
+  if (y >= 1996 && y <= 2027) return 'FULL_AUTHORITY_1996_2027';
+  if (y >= 2028) return 'PROPOSED_FUTURE';
+  return null;
+}
+function inferTemporalBinding(year) {
+  const era = inferTemporalEra(year);
+  if (!era) return null;
+  const row = (typeof RSI_TEMPORAL_ERAS !== 'undefined' ? RSI_TEMPORAL_ERAS : []).find(e => e.era_code === era);
+  return row ? row.binding_status : null;
+}
+function inferTemporalEraSafe(year) {
+  if (!year) return null;
+  return (typeof RSI_TEMPORAL_ERAS !== 'undefined' ? RSI_TEMPORAL_ERAS : [])
+    .find(e => parseInt(year, 10) >= e.year_from && parseInt(year, 10) <= e.year_to) || null;
+}
+function inferTemporalAuthorityFromYear(year) {
+  const era = inferTemporalEraSafe(year);
+  if (!era) return null;
+  return { era_code: era.era_code, era_name: era.era_name, binding_status: era.binding_status, notes: era.notes };
+}
+
+function failClosedGate(fact) {
+  const reasons = [];
+  if (!fact || typeof fact !== 'object') return { pass: false, reasons: ['fact must be an object'] };
+  if (!fact.source_url && !fact.source_isbn && !fact.source_name) reasons.push('missing source reference (url / isbn / name)');
+  if (!fact.anchor_paragraph && !fact.anchor_section && !fact.anchor_page) reasons.push('missing anchor (paragraph / section / page)');
+  if (!fact.temporal_year) reasons.push('missing temporal_year');
+  if (!fact.temporal_era) reasons.push('missing temporal_era');
+  if (!fact.temporal_binding) reasons.push('missing temporal_binding');
+  if (fact.temporal_era && typeof RSI_TEMPORAL_ERAS !== 'undefined' && !RSI_TEMPORAL_ERAS.some(e => e.era_code === fact.temporal_era)) reasons.push('temporal_era not in RSI_TEMPORAL_ERAS');
+  if (fact.temporal_binding && !RSI_VALID_BINDING.includes(fact.temporal_binding)) reasons.push('invalid temporal_binding');
+  if (!fact.licence_status) reasons.push('missing licence_status');
+  if (fact.licence_status === 'unknown') reasons.push('licence unknown — cannot enter graph');
+  if (fact.licence_status === 'restricted' && !fact.licence_notes) reasons.push('restricted licence with no notes');
+  if (fact.licence_status && !RSI_VALID_LICENCE.includes(fact.licence_status)) reasons.push('invalid licence_status');
+  if (!fact.domain) reasons.push('missing domain');
+  if (fact.domain && typeof RSI_DOMAINS !== 'undefined' && !RSI_DOMAINS.some(d => d.domain === fact.domain)) reasons.push('domain not in RSI_DOMAINS taxonomy');
+  if (!fact.agent_id) reasons.push('missing agent_id');
+  if (fact.agent_id && typeof RSI_AGENT_REGISTRY !== 'undefined' && !RSI_AGENT_REGISTRY.some(a => a.agent_id === fact.agent_id)) reasons.push('agent_id not in RSI_AGENT_REGISTRY');
+  return { pass: reasons.length === 0, reasons };
+}
+
+async function queueRsiIngestFact(fact, reqUser, matterId) {
+  if (fact && fact.temporal_year && !fact.temporal_era) fact.temporal_era = inferTemporalEra(fact.temporal_year);
+  if (fact && fact.temporal_year && !fact.temporal_binding) fact.temporal_binding = inferTemporalBinding(fact.temporal_year);
+  const gate = failClosedGate(fact);
+  try {
+    await supabase.from('rsi_ingest_queue').insert([{
+      source_type: fact.source_type || null, source_url: fact.source_url || null, source_isbn: fact.source_isbn || null, source_name: fact.source_name || null,
+      domain: fact.domain || null, temporal_year: fact.temporal_year || null, temporal_era: fact.temporal_era || null, temporal_binding: fact.temporal_binding || null,
+      licence_status: fact.licence_status || null, licence_notes: fact.licence_notes || null, anchor_paragraph: fact.anchor_paragraph || null,
+      anchor_section: fact.anchor_section || null, anchor_page: fact.anchor_page || null, agent_id: fact.agent_id || null,
+      verification_status: gate.pass ? 'verified' : 'rejected', verification_reasons: gate.reasons,
+      user_id: reqUser?.id || null, matter_id: matterId || fact.matter_id || null, verified_at: gate.pass ? new Date().toISOString() : null
+    }]);
+  } catch {}
+  return gate;
+}
+
+// ===== PROFESSIONS + TOOLS OF TRADE =====
+const PROFESSION_TOOLS_MAP = {
+  attorney: [
+    { slug: 'draft-summons-default', name: 'Default Summons (Money)', endpoint: '/api/onus/draft-sa-document', template: 'Default Summons (Money)' },
+    { slug: 'draft-summons-simple', name: 'Simple Summons', endpoint: '/api/onus/draft-sa-document', template: 'Simple Summons' },
+    { slug: 'draft-particulars', name: 'Particulars of Claim', endpoint: '/api/onus/draft-sa-document', template: 'Particulars of Claim' },
+    { slug: 'draft-notice-defend', name: 'Notice of Intention to Defend', endpoint: '/api/onus/draft-sa-document', template: 'Notice of Intention to Defend' },
+    { slug: 'draft-founding-affidavit', name: 'Founding Affidavit', endpoint: '/api/onus/draft-sa-document', template: 'Founding Affidavit' },
+    { slug: 'draft-notice-motion', name: 'Notice of Motion', endpoint: '/api/onus/draft-sa-document', template: 'Notice of Motion' },
+    { slug: 'draft-plea', name: 'Plea', endpoint: '/api/onus/draft-sa-document', template: 'Plea' },
+    { slug: 'draft-exception', name: 'Exception', endpoint: '/api/onus/draft-sa-document', template: 'Exception' },
+    { slug: 'draft-heads', name: 'Heads of Argument', endpoint: '/api/onus/draft-sa-document', template: 'Heads of Argument' },
+    { slug: 'draft-rule43', name: 'Rule 43 Application', endpoint: '/api/onus/draft-sa-document', template: 'Rule 43 Application' },
+    { slug: 'draft-rescission', name: 'Rescission Application (Rule 42)', endpoint: '/api/onus/draft-sa-document', template: 'Rescission Application (Rule 42)' },
+    { slug: 'draft-notice-appeal', name: 'Notice of Appeal', endpoint: '/api/onus/draft-sa-document', template: 'Notice of Appeal' },
+    { slug: 'draft-leave-appeal', name: 'Application for Leave to Appeal', endpoint: '/api/onus/draft-sa-document', template: 'Application for Leave to Appeal' },
+    { slug: 'draft-warrant-exec', name: 'Warrant of Execution', endpoint: '/api/onus/draft-sa-document', template: 'Warrant of Execution' },
+    { slug: 'verify-draft', name: 'Verify Draft', endpoint: '/api/onus/verify-draft' },
+    { slug: 'verify-citations', name: 'Verify Citations', endpoint: '/api/onus/verify-citations' },
+    { slug: 'audit-citation', name: '11-Judge Citation Audit', endpoint: '/api/onus/audit' },
+    { slug: 'harvey-protocol', name: 'Harvey Protocol Review', endpoint: '/api/onus/harvey-protocol' },
+    { slug: 'cojudge-bench', name: 'Full Bench Review', endpoint: '/api/onus/cojudge-full-bench' },
+    { slug: 'redline', name: 'Redline Compare', endpoint: '/api/onus/redline' },
+    { slug: 'certificate-pdf', name: 'Download Verity Certificate PDF', endpoint: '/api/onus/certificate/pdf' },
+    { slug: 'draft-pdf', name: 'Download Draft PDF', endpoint: '/api/onus/draft/pdf' }
+  ],
+  advocate: [
+    { slug: 'heads-of-argument', name: 'Heads of Argument', endpoint: '/api/onus/draft-sa-document', template: 'Heads of Argument' },
+    { slug: 'opinion', name: 'Legal Opinion', endpoint: '/api/onus/draft-sa-document', template: 'Legal Opinion' },
+    { slug: 'verify-draft', name: 'Verify Draft', endpoint: '/api/onus/verify-draft' },
+    { slug: 'audit-citation', name: '11-Judge Citation Audit', endpoint: '/api/onus/audit' },
+    { slug: 'cojudge-bench', name: 'Full Bench Review', endpoint: '/api/onus/cojudge-full-bench' }
+  ],
+  judge: [
+    { slug: 'bench-memo', name: 'Bench Memo', endpoint: '/api/onus/draft-sa-document', template: 'Heads of Argument' },
+    { slug: 'judgment-draft', name: 'Draft Judgment', endpoint: '/api/judges/draft-judgment' },
+    { slug: 'judicial-errors', name: 'Judicial Error Register', endpoint: '/api/court/judges-errors' },
+    { slug: 'audit-citation', name: 'Citation Audit', endpoint: '/api/onus/audit' }
   ],
   magistrate: [
     { slug: 'bench-memo', name: 'Bench Memo', endpoint: '/api/onus/draft-sa-document', template: 'Heads of Argument' },
@@ -667,23 +776,33 @@ async function seedProfessions() {
   if (!supabase) return;
   try {
     const professions = [
-      { slug: 'attorney', name: 'Attorney', category: 'legal', chamber_label: 'Attorney Suite', study_label: 'Attorney Tools', tools: PROFESSION_TOOLS_MAP.attorney.map(t => t.slug) },
-      { slug: 'advocate', name: 'Advocate', category: 'legal', chamber_label: 'Advocate Suite', study_label: 'Advocate Tools', tools: PROFESSION_TOOLS_MAP.advocate.map(t => t.slug) },
-      { slug: 'judge', name: 'Judge', category: 'judiciary', chamber_label: 'Judge Chambers', study_label: 'Bench Tools', tools: PROFESSION_TOOLS_MAP.judge.map(t => t.slug) },
-      { slug: 'magistrate', name: 'Magistrate', category: 'judiciary', chamber_label: 'Magistrate Court', study_label: 'Bench Tools', tools: PROFESSION_TOOLS_MAP.magistrate.map(t => t.slug) },
-      { slug: 'mediator', name: 'Mediator', category: 'adr', chamber_label: 'Mediator Suite', study_label: 'Mediation Tools (Rule 41A)', tools: PROFESSION_TOOLS_MAP.mediator.map(t => t.slug) },
-      { slug: 'sheriff', name: 'Sheriff', category: 'enforcement', chamber_label: 'Sheriff Office', study_label: 'Sheriff Tools', tools: PROFESSION_TOOLS_MAP.sheriff.map(t => t.slug) },
-      { slug: 'deputy_sheriff', name: 'Deputy Sheriff', category: 'enforcement', chamber_label: 'Deputy Sheriff Office', study_label: 'Deputy Sheriff Tools', tools: PROFESSION_TOOLS_MAP.deputy_sheriff.map(t => t.slug) },
-      { slug: 'clerk', name: 'Clerk of Court', category: 'court_admin', chamber_label: 'Clerk of Court', study_label: 'Clerk Tools', tools: PROFESSION_TOOLS_MAP.clerk.map(t => t.slug) },
-      { slug: 'admin_staff', name: 'Admin Staff', category: 'court_admin', chamber_label: 'Admin Staff', study_label: 'Admin Tools', tools: PROFESSION_TOOLS_MAP.admin_staff.map(t => t.slug) },
-      { slug: 'master', name: 'Master of the High Court', category: 'court_admin', chamber_label: 'Master', study_label: 'Master Tools', tools: PROFESSION_TOOLS_MAP.master.map(t => t.slug) },
-      { slug: 'registrar', name: 'Registrar', category: 'court_admin', chamber_label: 'Registrar', study_label: 'Registrar Tools', tools: PROFESSION_TOOLS_MAP.registrar.map(t => t.slug) }
+      { slug: 'attorney', name: 'Attorney', category: 'legal', chamber_label: 'Attorney Suite', study_label: 'Attorney Tools' },
+      { slug: 'advocate', name: 'Advocate', category: 'legal', chamber_label: 'Advocate Suite', study_label: 'Advocate Tools' },
+      { slug: 'judge', name: 'Judge', category: 'judiciary', chamber_label: 'Judge Chambers', study_label: 'Bench Tools' },
+      { slug: 'magistrate', name: 'Magistrate', category: 'judiciary', chamber_label: 'Magistrate Court', study_label: 'Bench Tools' },
+      { slug: 'mediator', name: 'Mediator', category: 'adr', chamber_label: 'Mediator Suite', study_label: 'Mediation Tools (Rule 41A)' },
+      { slug: 'sheriff', name: 'Sheriff', category: 'enforcement', chamber_label: 'Sheriff Office', study_label: 'Sheriff Tools' },
+      { slug: 'deputy_sheriff', name: 'Deputy Sheriff', category: 'enforcement', chamber_label: 'Deputy Sheriff Office', study_label: 'Deputy Sheriff Tools' },
+      { slug: 'clerk', name: 'Clerk of Court', category: 'court_admin', chamber_label: 'Clerk of Court', study_label: 'Clerk Tools' },
+      { slug: 'admin_staff', name: 'Admin Staff', category: 'court_admin', chamber_label: 'Admin Staff', study_label: 'Admin Tools' },
+      { slug: 'master', name: 'Master of the High Court', category: 'court_admin', chamber_label: 'Master', study_label: 'Master Tools' },
+      { slug: 'registrar', name: 'Registrar', category: 'court_admin', chamber_label: 'Registrar', study_label: 'Registrar Tools' }
     ];
     for (const p of professions) {
-      await supabase.from('professions').upsert([{ slug: p.slug, name: p.name, category: p.category, chamber_label: p.chamber_label, study_label: p.study_label, tools: p.tools, ruleset: {}, templates: {} }], { onConflict: 'slug' });
       const toolList = PROFESSION_TOOLS_MAP[p.slug] || [];
+      const toolSlugs = toolList.map(t => t.slug);
+      await supabase.from('professions').upsert([{
+        slug: p.slug, name: p.name, category: p.category,
+        chamber_label: p.chamber_label, study_label: p.study_label,
+        tools: toolSlugs, ruleset: {}, templates: {}
+      }], { onConflict: 'slug' });
       for (const t of toolList) {
-        try { await supabase.from('profession_tools').upsert([{ profession_slug: p.slug, tool_slug: t.slug, tool_name: t.name, tool_description: t.name, tool_endpoint: t.endpoint, is_active: true }], { onConflict: 'profession_slug,tool_slug' }); } catch {}
+        try {
+          await supabase.from('profession_tools').upsert([{
+            profession_slug: p.slug, tool_slug: t.slug, tool_name: t.name,
+            tool_description: t.name, tool_endpoint: t.endpoint, is_active: true
+          }], { onConflict: 'profession_slug,tool_slug' });
+        } catch {}
       }
     }
     console.log('Seeded professions:', professions.length);
@@ -743,7 +862,7 @@ function evaluateJudge(judge, auditResult, citationText) {
   if (id === 7) { const con = flags.find(f => /constitution|s2|s39|s36|bill of rights/i.test(f)); return con ? overturn(`Constitutional issue flagged: ${con}`, 'flags') : confirm('No constitutional inconsistency flagged.', 'scope'); }
   if (id === 8) {
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
-    if (recordId === WESSELS_RECORD_ID) {
+    if (typeof WESSELS_RECORD_ID !== 'undefined' && recordId === WESSELS_RECORD_ID) {
       const p68 = paragraphs.find(p => String(p.paragraph ?? p.number) === '68');
       const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
       const hasDismissed = p68text.includes('The application is dismissed');
@@ -766,7 +885,9 @@ async function addJudgesGate(auditResult, citationText) {
   const certJudge = judges.find(j => j.judge_id === 11);
   if (certJudge) {
     certJudge.verdict = overturns.length === 0 ? 'CONFIRM' : 'OVERTURN';
-    certJudge.reason = overturns.length === 0 ? 'All judges confirmed; certificate issued and pre-print actions approved.' : `Certificate withheld because judge(s) ${overturns.map(j => j.judge_id).join(', ')} returned OVERTURN.`;
+    certJudge.reason = overturns.length === 0
+      ? 'All judges confirmed; certificate issued and pre-print actions approved.'
+      : `Certificate withheld because judge(s) ${overturns.map(j => j.judge_id).join(', ')} returned OVERTURN.`;
     certJudge.anchor = overturns[0]?.anchor || 'hash-chain';
   }
   return { ...auditResult, judges, pre_print_status, certificate };
@@ -779,172 +900,6 @@ const canonicaliseCitation = (raw) => {
   const number = m?.[3] || null;
   return { raw, year, court_code, number, canonical: `${year || ''} ${court_code || ''} ${number || ''}`.trim() };
 };
-
-// ===== ROOT + HEALTH =====
-app.get('/', (req, res) => {
-  res.json({
-    status: 'ok', service: 'onus-probandi-backend', version: '3.2.0',
-    products: ['onus_probandi', 'ludus', 'creditrehab'],
-    rsi_wave: 1, rsi_agents_total: 100, rsi_agents_active: 10,
-    routes: [
-      '/api/onus/audit', '/api/onus/harvey-protocol', '/api/onus/cojudge-full-bench', '/api/onus/verify-citations',
-      '/api/onus/search', '/api/onus/library', '/api/onus/library-sync', '/api/onus/library-sync-batch', '/api/onus/library-reindex',
-      '/api/onus/judgment-body', '/api/onus/multi-cojudge', '/api/onus/multi-draft', '/api/onus/redraft', '/api/onus/draft', '/api/onus/research',
-      '/api/onus/upload-brain', '/api/onus/templates', '/api/onus/voice-draft', '/api/onus/voice-transcribe', '/api/onus/verify-draft',
-      '/api/onus/speak-to-draft', '/api/onus/draft-sa-document', '/api/onus/word-action', '/api/onus/voice-audit', '/api/onus/redline',
-      '/api/onus/certificate/pdf', '/api/onus/draft/pdf', '/api/judges/draft-judgment',
-      '/api/admin/bulk-cases', '/api/admin/bulk-brain', '/api/admin/upload-brain', '/api/admin/deviation',
-      '/api/admin/users', '/api/admin/users/:id/plan', '/api/admin/dev-records', '/api/admin/metrics', '/api/admin/seed-all', '/api/admin/seed-professions',
-      '/api/admin/command-center', '/api/admin/audit-logs',
-      '/api/matters', '/api/matters/:id/documents', '/api/matters/:id/review',
-      '/api/advocate/briefs', '/api/advocate/opposition-risk',
-      '/api/court/events', '/api/court/events/:matter_id', '/api/court/judges-errors', '/api/court/bundle/generate',
-      '/api/appeal/tracks', '/api/appeal/leave-to-appeal', '/api/appeal/grounds', '/api/appeal/concourt-certificate',
-      '/api/deviation/search', '/api/deviation/:citation', '/api/inbox/messages',
-      '/api/users/signup', '/api/users/me', '/api/users/audits', '/api/users/upgrade', '/api/users/profession', '/api/fluency/level',
-      '/api/memory', '/api/rsi/proposals', '/api/rsi/proposals/:id/approve',
-      '/api/rsi/sources', '/api/rsi/sources/:name/sync',
-      '/api/rsi/ingest', '/api/rsi/ingest/status',
-      '/api/rsi/agents', '/api/rsi/agents/:agent_id', '/api/rsi/agents/:agent_id/run',
-      '/api/rsi/domains', '/api/rsi/temporal', '/api/rsi/constitution-sections',
-      '/api/agents', '/api/agents/run', '/api/agents/runs/:matter_id',
-      '/api/professions', '/api/professions/:slug', '/api/ludus/simulations', '/api/ludus/run',
-      '/api/creditrehab/disputes', '/api/creditrehab/generate-letter',
-      '/api/flow/start', '/api/flow/event', '/api/flow/:matter_id', '/api/flow/:matter_id/timeline',
-      '/api/send-email', '/api/whatsapp/webhook', '/api/integrations/teams', '/api/integrations/slack',
-      '/api/billing/checkout', '/api/billing/webhook', '/api/audit-trail'
-    ]
-  });
-});
-
-// ===== VERITY AUDIT =====
-app.post('/api/onus/audit', async (req, res) => {
-  try {
-    const citationText = req.body.citation || req.body.citationText || req.body.query;
-    if (!citationText) return res.status(400).json({ error: 'Citation required' });
-    let auditResult = null;
-    const norm = normaliseCitation(citationText);
-    const canon = canonicaliseCitation(norm);
-
-    if (norm === WESSELS_CASE_NUMBER) {
-      auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT, canonical: canon }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-    }
-    if (!auditResult && supabase) {
-      try {
-        const { data: exactMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').eq('citation', norm).limit(1).maybeSingle();
-        if (exactMatch?.id) auditResult = { status: 'VERIFIED', parsed_data: { case_name: exactMatch.case_name, citation: exactMatch.citation, court: exactMatch.court || 'Unknown', canonical: canon }, flags: [], authority_level: exactMatch.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by exact citation.', internal_library: { queried: true, matches: 1, matched_by: 'exact_citation', record_id: exactMatch.id, date_added: exactMatch.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-      } catch {}
-    }
-    if (!auditResult && supabase) {
-      try {
-        const { data: nameMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').ilike('case_name', `%${norm}%`).limit(1).maybeSingle();
-        if (nameMatch?.id) auditResult = { status: 'VERIFIED', parsed_data: { case_name: nameMatch.case_name, citation: nameMatch.citation, court: nameMatch.court || 'Unknown', canonical: canon }, flags: [], authority_level: nameMatch.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by case name.', internal_library: { queried: true, matches: 1, matched_by: 'case_name', record_id: nameMatch.id, date_added: nameMatch.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-      } catch {}
-    }
-    if (!auditResult && openai && supabase) {
-      try {
-        const emb = await openai.embeddings.create({ model: 'text-embedding-3-small', input: citationText });
-        const { data: matched } = await supabase.rpc('match_judgments', { query_embedding: emb.data[0].embedding, match_threshold: 0.35, match_count: 1 });
-        if (matched?.length) {
-          const m = matched[0]; const mCite = String(m.citation || '').trim();
-          if (mCite && mCite !== '—' && mCite !== '-') auditResult = { status: 'VERIFIED', parsed_data: { case_name: m.case_name, citation: m.citation || citationText, court: m.court || 'Unknown', canonical: canon }, flags: [], authority_level: m.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched against Master Brain (real record).', internal_library: { queried: true, matches: matched.length, matched_by: 'embedding_similarity', record_id: m.id, date_added: m.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
-        }
-      } catch {}
-    }
-    if (!auditResult) {
-      const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless 100% certain. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
-      const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
-      const parsed = parseJsonLoose(raw);
-      if (parsed.parse_error) auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' };
-      else {
-        auditResult = parsed;
-        if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE';
-        auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; certificate withheld)';
-        auditResult.authority_level = 'UNCLASSIFIED';
-      }
-      auditResult.model_recall_used = true;
-      auditResult.internal_library = auditResult.internal_library || { queried: false, matches: 0 };
-    }
-    if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') {
-      auditResult.internal_library = auditResult.internal_library || { queried: true, matches: 0 };
-      auditResult.internal_library.matches = 0;
-    }
-
-    try {
-      if (supabase) {
-        const cText = auditResult.parsed_data?.citation || norm;
-        const cName = auditResult.parsed_data?.case_name || '';
-        let devs = [];
-        const { data: d1 } = await supabase.from('deviation_entries').select('*').eq('is_active', true).eq('overruled_citation', cText).limit(5);
-        if (d1 && d1.length) devs = d1;
-        if (!devs.length && cName) {
-          const firstWords = cName.split(/\s+v\s+/i)[0] || cName;
-          const { data: d2 } = await supabase.from('deviation_entries').select('*').eq('is_active', true).ilike('overruled_case', `%${firstWords}%`).limit(5);
-          if (d2 && d2.length) devs = d2;
-        }
-        if (devs.length) {
-          const d = devs[0];
-          auditResult.deviation_database = { queried: true, entries: devs, overruled: true };
-          auditResult.overruled = true;
-          auditResult.overruling_authority = d.overruling_authority;
-          auditResult.overruling_citation = d.overruling_citation;
-          auditResult.overruling_ground = d.ground_of_reversal;
-          auditResult.flags = [...new Set([...(auditResult.flags || []), `OVERRULED_BY:${d.overruling_authority} ${d.overruling_citation}`])];
-        }
-      }
-    } catch {}
-
-    try {
-      const recordId = auditResult.internal_library?.record_id || req.body.record_id;
-      if (recordId && supabase) {
-        const { data: bodyRow } = await supabase.from('judgment_bodies').select('*').eq('record_id', recordId).maybeSingle();
-        let bodyText = bodyRow?.body_text;
-        if (bodyText) {
-          const body = cleanText(bodyText);
-          const paragraphs = parseParagraphs(body);
-          let qA = QUOTE_ANCHORS, tA = TEST_ANCHORS, src = 'default';
-          try {
-            const { data: arow } = await supabase.from('judgment_anchors').select('*').eq('record_id', recordId).maybeSingle();
-            if (arow?.quote_anchors?.length) qA = arow.quote_anchors;
-            if (arow?.test_anchors?.length) tA = arow.test_anchors;
-            if (arow) src = 'judgment_anchors';
-          } catch {}
-          const runQC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return qA.map(q => { const ptext = map.get(q.paragraph) || ''; const matched = ptext.toLowerCase().includes(String(q.quote || '').toLowerCase()); return { paragraph: q.paragraph, quote: matched ? q.quote : '', status: matched ? 'matched' : 'not_found', source_anchor: { paragraph: q.paragraph, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' } }; }); };
-          const runTC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return tA.map(t => { const list = Array.isArray(t.anchor) ? t.anchor : (Array.isArray(t.anchor_paragraph) ? t.anchor_paragraph : []); const evidence = list.map(n => ({ paragraph: n, text: map.get(n) || '' })); const hasText = evidence.some(e => e.text && e.text.length > 0); return { test_id: t.test_id, name: t.name, anchor_paragraph: list, evidence, status: hasText ? 'assessed' : 'not_assessed', version: 'wessels-2024-04-22-v3', source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: list, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }, assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.' }; }); };
-          auditResult.checks = {
-            paragraph_checks: paragraphs.map(p => ({ paragraph: p.paragraph, text: p.text, status: 'found' })),
-            quotation_checks: runQC(paragraphs),
-            test_checks: runTC(paragraphs),
-            anchors_source: src,
-            content_hash: bodyRow?.body_sha256 || sha256(body),
-            document_characters: body.length,
-            chunks_processed: Math.ceil(body.length / 1000),
-            extraction_notes: { paragraphs: 'Numbered paragraphs detected or requested.', quotations: 'Literal quotations detected or requested; matching the attached body does not establish authenticity.', tests: 'Recognized test mentions detected or requested; application requires practitioner review.' },
-            scope: 'Stored source-anchored verification record. Test application and current validity require independent practitioner review.'
-          };
-        }
-      }
-    } catch {}
-
-    try { auditResult = await addJudgesGate(auditResult, citationText); } catch (je) {
-      auditResult.judges = JUDGE_MANDATES.map(j => ({ judge_id: j.id, mandate: j.mandate, verdict: 'OVERTURN', reason: `Judge gate error: ${je.message}`, anchor: '' }));
-      auditResult.pre_print_status = 'LOCKED'; auditResult.certificate = 'WITHHELD';
-    }
-
-    if (auditResult.certificate !== 'ISSUED' || Number(auditResult.internal_library?.matches || 0) === 0) auditResult.status = 'UNVERIFIABLE';
-    if (auditResult.status === 'FLAGGED') auditResult.status = 'UNVERIFIABLE';
-    if (auditResult.overruled === true) auditResult.status_label = 'OVERRULED';
-
-    if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') {
-      auditResult.verity_certificate = { certificate_id: `VERITY-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' };
-    } else {
-      auditResult.verity_certificate = { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' };
-    }
-    res.json({ success: true, ...auditResult });
-  } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
-});
-
-// ===== VERIFY CITATIONS =====
 app.post('/api/onus/verify-citations', async (req, res) => {
   try {
     const { text, matter_id } = req.body;
