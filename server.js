@@ -1534,29 +1534,6 @@ app.get('/api/onus/library-cases', async (req, res) => {
     res.json({ status: 'success', count: (data || []).length, cases: data || [] });
   } catch (e) { res.status(500).json({ error: 'library cases failed', details: e.message }); }
 });
-
-// ===== MULTI-DRAFT / MULTI-COJUDGE / REDRAFT =====
-app.post('/api/onus/multi-draft', upload.array('documents', 10), async (req, res) => {
-  try {
-    const instructions = req.body.instructions || 'Draft a legal document based on these files.'; let combined = '';
-    if (req.files?.length) for (const f of req.files) combined += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
-    const draft = await callDeepSeek(`You are a South African legal AI. Analyze the files and draft the requested document.`, `INSTRUCTIONS: ${instructions}\nFILES: ${combined.substring(0, 60000)}`);
-    res.json({ status: 'success', draft, text: draft });
-  } catch (e) { res.status(500).json({ error: 'multi-draft failed', details: e.message }); }
-});
-
-app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
-  try {
-    const notes = req.body.notes || 'No specific notes provided.'; let referenceText = '', draftText = '';
-    if (req.files?.referenceFiles) for (const f of req.files.referenceFiles) referenceText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
-    if (req.files?.draftFiles) for (const f of req.files.draftFiles) draftText += `\n--- ${f.originalname} ---\n${await extractTextFromFile(f)}`;
-    const sys = `Act as CoJudge, a ruthless South African High Court Judge. Compare NEW DRAFT against OLD COURT BUNDLE. Identify procedural flaws, missing annexures, or legal errors.`;
-    const usr = `NOTES: ${notes}\n=== OLD BUNDLE ===\n${referenceText.substring(0, 40000)}\n=== NEW DRAFT ===\n${draftText.substring(0, 40000)}`;
-    const analysis = await callDeepSeek(sys, usr);
-    res.json({ status: 'success', analysis });
-  } catch (e) { res.status(500).json({ error: 'multi-cojudge failed', details: e.message }); }
-});
-
 // ===== AUTH & UNIVERSAL PASSWORD RESET =====
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://onusprobandi.guru';
 
@@ -1590,7 +1567,7 @@ app.post('/api/auth/reset-password', async (req, res) => {
     if (userErr || !userData?.user) {
       return res.status(401).json({ error: 'Invalid or expired recovery token' });
     }
-    const { data, error } = await supabase.auth.admin.updateUserById(userData.user.id, {
+    const { error } = await supabase.auth.admin.updateUserById(userData.user.id, {
       password: new_password
     });
     if (error) return res.status(400).json({ error: error.message });
