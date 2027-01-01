@@ -531,40 +531,98 @@ async function seedWessels() {
   try {
     let body = WESSELS_BODY;
     if (!body || body.length < 5000) {
-      const { data: existing } = await supabase.from('judgment_bodies').select('body_text').eq('record_id', WESSELS_RECORD_ID).maybeSingle();
+      const { data: existing } = await supabase
+        .from('judgment_bodies')
+        .select('body_text')
+        .eq('record_id', WESSELS_RECORD_ID)
+        .maybeSingle();
       if (existing?.body_text && existing.body_text.length >= 5000) return;
     }
     if (!body || body.length < 50) return;
-    const clean = cleanText(body); const hash = sha256(clean);
-    await supabase.from('judgment_bodies').upsert([{ record_id: WESSELS_RECORD_ID, case_number: WESSELS_CASE_NUMBER, citation: WESSELS_CITATION, court: WESSELS_COURT, judgment_date: '2024-04-22', body_text: clean, body_sha256: hash, updated_at: new Date().toISOString() }], { onConflict: 'record_id' });
-  } catch (e) { console.error('seedWessels:', e.message); }
+    const clean = cleanText(body);
+    const hash = sha256(clean);
+    await supabase.from('judgment_bodies').upsert([{
+      record_id: WESSELS_RECORD_ID,
+      case_number: WESSELS_CASE_NUMBER,
+      citation: WESSELS_CITATION,
+      court: WESSELS_COURT,
+      judgment_date: '2024-04-22',
+      body_text: clean,
+      body_sha256: hash,
+      updated_at: new Date().toISOString()
+    }], { onConflict: 'record_id' });
+  } catch (e) {
+    console.error('seedWessels:', e.message);
+  }
 }
+
 async function seedWesselsAnchors() {
   if (!supabase) return;
   try {
-    const { data: ex } = await supabase.from('judgment_anchors').select('record_id').eq('record_id', WESSELS_RECORD_ID).maybeSingle();
-    if (!ex) await supabase.from('judgment_anchors').insert([{ record_id: WESSELS_RECORD_ID, quote_anchors: QUOTE_ANCHORS, test_anchors: TEST_ANCHORS }]);
-  } catch (e) {}
+    const { data: ex } = await supabase
+      .from('judgment_anchors')
+      .select('record_id')
+      .eq('record_id', WESSELS_RECORD_ID)
+      .maybeSingle();
+    if (!ex) {
+      const quoteAnchors = typeof QUOTE_ANCHORS !== 'undefined' ? QUOTE_ANCHORS : [];
+      const testAnchors = typeof TEST_ANCHORS !== 'undefined' ? TEST_ANCHORS : [];
+      await supabase.from('judgment_anchors').insert([{
+        record_id: WESSELS_RECORD_ID,
+        quote_anchors: quoteAnchors,
+        test_anchors: testAnchors
+      }]);
+    }
+  } catch (e) {
+    console.error('seedWesselsAnchors:', e.message);
+  }
 }
 
 // ===== FLOW EVENTS =====
 async function recordFlowEvent({ matter_id, user_id, stage, event_type, source, details }) {
   try {
     if (!supabase) return null;
-    const { data } = await supabase.from('case_flow_events').insert([{ matter_id, user_id, stage, event_type, source: source || 'app', details: details || {} }]).select().single();
+    const { data } = await supabase
+      .from('case_flow_events')
+      .insert([{
+        matter_id,
+        user_id,
+        stage,
+        event_type,
+        source: source || 'app',
+        details: details || {}
+      }])
+      .select()
+      .single();
     return data;
-  } catch (e) { return null; }
+  } catch (e) {
+    return null;
+  }
 }
 
 // ===== DEVIATION & AGENTS =====
 async function seedDeviation() {
   if (!supabase) return;
   try {
-    const { data: ex } = await supabase.from('deviation_entries').select('id').eq('overruled_citation', '[2000] ZASCA 181').limit(1);
+    const { data: ex } = await supabase
+      .from('deviation_entries')
+      .select('id')
+      .eq('overruled_citation', '[2000] ZASCA 181')
+      .limit(1);
     if (!ex || !ex.length) {
-      await supabase.from('deviation_entries').insert([{ overruled_case: 'Mthembu v Letsela', overruled_citation: '[2000] ZASCA 181', overruling_authority: 'Bhe and Others v Magistrate, Khayelitsha and Others', overruling_citation: '[2004] ZACC 17', ground_of_reversal: 'Customary law primogeniture rule declared unconstitutional — s 9 and s 39(2) of the Constitution', jurisdiction: 'ZA', effective_date: '2004-10-15' }]);
+      await supabase.from('deviation_entries').insert([{
+        overruled_case: 'Mthembu v Letsela',
+        overruled_citation: '[2000] ZASCA 181',
+        overruling_authority: 'Bhe and Others v Magistrate, Khayelitsha and Others',
+        overruling_citation: '[2004] ZACC 17',
+        ground_of_reversal: 'Customary law primogeniture rule declared unconstitutional — s 9 and s 39(2) of the Constitution',
+        jurisdiction: 'ZA',
+        effective_date: '2004-10-15'
+      }]);
     }
-  } catch (e) { console.error('seedDeviation:', e.message); }
+  } catch (e) {
+    console.error('seedDeviation:', e.message);
+  }
 }
 
 async function seedAgents() {
@@ -578,9 +636,13 @@ async function seedAgents() {
       { slug: 'harvey-agent', name: 'Harvey Agent', purpose: 'Deep review selected text', tools: ['harvey_protocol', 'audit'], prompt_template: 'Analyse selected text.', model: 'deepseek-chat', max_steps: 4 },
       { slug: 'appeal-agent', name: 'Appeal Agent', purpose: 'Appeal grounds + leave', tools: ['appeal_grounds', 'audit', 'draft_sa_document'], prompt_template: 'Prepare appeal grounds.', model: 'deepseek-chat', max_steps: 5 }
     ];
-    for (const a of agents) await supabase.from('agents').upsert([a], { onConflict: 'slug' });
+    for (const a of agents) {
+      await supabase.from('agents').upsert([a], { onConflict: 'slug' });
+    }
     console.log('Seeded agents.');
-  } catch (e) { console.error('Agent seed:', e.message); }
+  } catch (e) {
+    console.error('Agent seed:', e.message);
+  }
 }
 
 // ===== RSI SEEDS =====
