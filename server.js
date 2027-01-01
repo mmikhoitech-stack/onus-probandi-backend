@@ -925,7 +925,6 @@ app.get('/', (req, res) => {
     ]
   });
 });
-
 // ===== VERITY AUDIT + 11 JUDGES =====
 
 // Canonicalise citation helper — defined here so it cannot be missing from TAXONOMY
@@ -950,14 +949,22 @@ app.post('/api/onus/audit', async (req, res) => {
     let auditResult = null;
     const norm = normaliseCitation(citationText);
     const canon = canonicaliseCitation(norm);
+    // FIX: bracket-free canonical form so "2024 ZAGPPHC 390" also matches WESSELS_CASE_NUMBER
+    const normLoose = String(citationText).replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
 
-    if (norm === WESSELS_CASE_NUMBER) {
+    if (norm === WESSELS_CASE_NUMBER || normLoose === WESSELS_CASE_NUMBER) {
       auditResult = { status: 'VERIFIED', parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT, canonical: canon }, flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.', internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
     }
     if (!auditResult && supabase) {
       try {
         const { data: exactMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').eq('citation', norm).limit(1).maybeSingle();
         if (exactMatch?.id) auditResult = { status: 'VERIFIED', parsed_data: { case_name: exactMatch.case_name, citation: exactMatch.citation, court: exactMatch.court || detectCourt(exactMatch.citation), canonical: canon }, flags: [], authority_level: exactMatch.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by exact citation.', internal_library: { queried: true, matches: 1, matched_by: 'exact_citation', record_id: exactMatch.id, date_added: exactMatch.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
+      } catch (e) {}
+    }
+    if (!auditResult && supabase) {
+      try {
+        const { data: exactLoose } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').ilike('citation', `%${normLoose}%`).limit(1).maybeSingle();
+        if (exactLoose?.id) auditResult = { status: 'VERIFIED', parsed_data: { case_name: exactLoose.case_name, citation: exactLoose.citation, court: exactLoose.court || detectCourt(exactLoose.citation), canonical: canon }, flags: [], authority_level: exactLoose.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by loose citation.', internal_library: { queried: true, matches: 1, matched_by: 'loose_citation', record_id: exactLoose.id, date_added: exactLoose.created_at }, lookup_order: ['internal_library', 'external_primary_source'], external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' }, model_recall_used: false, deviation_database: { queried: true, entries: [] } };
       } catch (e) {}
     }
     if (!auditResult && supabase) {
