@@ -374,6 +374,47 @@ function validateStrictCompliance(templateName, draft) {
   const missing = (r.must_include || []).filter(k => !satisfies(k));
   const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
 
+  // SA hard check for litigious templates — require at least one annexure reference
+  const ANNEXURE_REQUIRED_TEMPLATES = new Set([
+    'Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception',
+    'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal',
+    'Application for Leave to Appeal', 'Warrant of Execution', 'Particulars of Claim'
+  ]);
+
+  if (ANNEXURE_REQUIRED_TEMPLATES.has(templateName) && !hasAnnexureRef) {
+    if (!missing.includes('annexures')) missing.push('annexures');
+  }
+
+  const citations = [...new Set((rawDraft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const passed = missing.length === 0 && forbidden.length === 0;
+  return {
+    template: templateName,
+    passed,
+    missing,
+    forbidden,
+    citations_found: citations.length,
+    rules: r.rules || [],
+    compliance_certificate: passed
+      ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() }
+      : { certificate_id: null, status: 'WITHHELD', issued_at: null }
+  };
+}
+
+  const satisfies = (key) => {
+    const k = key.toLowerCase();
+    if (text.includes(k)) return true;
+    if (k === 'paragraphs' && hasNumberedParagraphs) return true;
+    if (k === 'annexures' && hasAnnexureRef) return true;
+    if (k === 'title' && hasTitle) return true;
+    if (k === 'amount' && hasAmount) return true;
+    const syns = SYNONYMS[k];
+    if (syns && syns.some(s => text.includes(s))) return true;
+    return false;
+  };
+
+  const missing = (r.must_include || []).filter(k => !satisfies(k));
+  const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
+
   const ANNEXURE_REQUIRED_TEMPLATES = new Set([
     'Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception',
     'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal',
