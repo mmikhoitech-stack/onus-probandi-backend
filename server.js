@@ -207,21 +207,20 @@ async function queueRsiIngestFact(fact, reqUser, matterId) {
     }]);
   } catch (e) {}
   return gate;
-}
-
-// ===== AUTH =====
+}// ===== AUTH =====
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
 const requireAuth = async (req, res, next) => {
   try {
-    const secret = req.headers['x-admin-secret'];
-    if (ADMIN_SECRET && secret === ADMIN_SECRET) {
+    const secret = String(req.headers['x-admin-secret'] || '').trim();
+    const envSecret = String(ADMIN_SECRET || '').trim();
+    if (envSecret && secret && secret === envSecret) {
       req.user = { id: null, email: 'admin@onusprobandi.guru', role: 'admin' };
       return next();
     }
     const auth = req.headers.authorization || '';
-    const token = auth.replace('Bearer ', '').trim();
+    const token = auth.replace(/^Bearer\s+/i, '').trim();
     if (!token) return res.status(401).json({ error: 'Unauthorized' });
     const { data: { user }, error } = await supabase.auth.getUser(token);
     if (error || !user) return res.status(401).json({ error: 'Unauthorized' });
@@ -232,13 +231,14 @@ const requireAuth = async (req, res, next) => {
 
 const requireAdmin = async (req, res, next) => {
   try {
-    const secret = req.headers['x-admin-secret'];
-    if (ADMIN_SECRET && secret === ADMIN_SECRET) {
+    const secret = String(req.headers['x-admin-secret'] || '').trim();
+    const envSecret = String(ADMIN_SECRET || '').trim();
+    if (envSecret && secret && secret === envSecret) {
       req.user = { id: null, email: 'admin@onusprobandi.guru', role: 'admin' };
       return next();
     }
     const auth = req.headers.authorization || '';
-    const token = auth.replace('Bearer ', '').trim();
+    const token = auth.replace(/^Bearer\s+/i, '').trim();
     if (!token) return res.status(401).json({ error: 'Admin required' });
     const { data: { user }, error } = await supabase.auth.getUser(token);
     if (error || !user) return res.status(401).json({ error: 'Admin required' });
@@ -256,11 +256,12 @@ const requireTrial = async (req, res, next) => {
   try {
     const { data: user } = await supabase.from('users').select('plan, trial_expires_at').eq('email', req.user.email).maybeSingle();
     if (!user) return res.status(401).json({ error: 'User not found' });
-    if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
+    if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) {
+      return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
+    }
     next();
   } catch (e) { next(); }
 };
-// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
