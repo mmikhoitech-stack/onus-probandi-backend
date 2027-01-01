@@ -1364,7 +1364,6 @@ app.post('/api/appeal/leave-to-appeal', async (req, res) => {
     res.json({ status: 'success', leave_to_appeal: out.draft, ...out });
   } catch (e) { res.status(500).json({ error: 'leave to appeal failed', details: e.message }); }
 });
-
 // ===== SEARCH + LIBRARY =====
 app.get('/api/onus/search', async (req, res) => {
   try {
@@ -1419,6 +1418,158 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
     const analysis = await callDeepSeek(sys, usr);
     res.json({ status: 'success', analysis });
   } catch (e) { res.status(500).json({ error: 'multi-cojudge failed', details: e.message }); }
+});
+
+// ===== ADMIN ROUTES =====
+app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
+  try {
+    const [usersRes, auditsRes, mattersRes, agentsRes, draftsRes, queueRes] = await Promise.all([
+      supabase.from('users').select('id', { count: 'exact', head: true }),
+      supabase.from('user_audits').select('id', { count: 'exact', head: true }),
+      supabase.from('matters').select('id', { count: 'exact', head: true }),
+      supabase.from('agents').select('id', { count: 'exact', head: true }),
+      supabase.from('matter_drafts').select('id', { count: 'exact', head: true }),
+      supabase.from('rsi_ingest_queue').select('id', { count: 'exact', head: true })
+    ]);
+    res.json({
+      status: 'success',
+      metrics: {
+        users: usersRes.count || 0,
+        audits: auditsRes.count || 0,
+        matters: mattersRes.count || 0,
+        agents: agentsRes.count || 0,
+        drafts: draftsRes.count || 0,
+        rsi_ingest_queue: queueRes.count || 0,
+        timestamp: new Date().toISOString()
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ error: 'metrics failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/users', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('users').select('*').order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, users: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'admin users failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/audit-logs', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('matter_audit_log').select('*').order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', logs: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'admin audit logs failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/dev-records', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('dev_records').select('*').order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', records: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'admin dev records failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/bulk-upload/list', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('matter_documents').select('id, matter_id, file_name, file_url, document_type, uploaded_at').order('uploaded_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, documents: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'bulk upload list failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/saflii-sources', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('saflii_sources').select('*').order('category_name', { ascending: true }).limit(500);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, sources: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'saflii sources failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/ingest/logs', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('rsi_ingest_queue').select('*').order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, logs: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'ingest logs failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/deviation', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('deviation_entries').select('*').eq('is_active', true).order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, entries: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'admin deviation failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/command-center', requireAdmin, async (req, res) => {
+  try {
+    const [agents, sources, queue, users] = await Promise.all([
+      supabase.from('rsi_agents').select('wave, status'),
+      supabase.from('rsi_sources').select('source_name, is_active, ingest_allowed'),
+      supabase.from('rsi_ingest_queue').select('verification_status'),
+      supabase.from('users').select('id', { count: 'exact', head: true })
+    ]);
+    const agentsByWave = {};
+    for (const a of agents.data || []) {
+      agentsByWave[a.wave] = agentsByWave[a.wave] || { total: 0, active: 0, pending: 0 };
+      agentsByWave[a.wave].total++;
+      if (a.status === 'active') agentsByWave[a.wave].active++;
+      else agentsByWave[a.wave].pending++;
+    }
+    res.json({
+      status: 'success',
+      command_center: {
+        users: users.count || 0,
+        agents_by_wave: agentsByWave,
+        rsi_sources_total: (sources.data || []).length,
+        rsi_sources_active: (sources.data || []).filter(s => s.is_active).length,
+        ingest_queue_total: (queue.data || []).length,
+        ingest_queue_verified: (queue.data || []).filter(q => q.verification_status === 'verified').length,
+        timestamp: new Date().toISOString()
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ error: 'command center failed', details: e.message });
+  }
+});
+
+app.post('/api/admin/seed-all', requireAdmin, async (req, res) => {
+  try {
+    await seedWessels();
+    await seedWesselsAnchors();
+    await seedDeviation();
+    await seedAgents();
+    await seedRsiWave1();
+    res.json({ status: 'success', message: 'All seeds executed.' });
+  } catch (e) {
+    res.status(500).json({ error: 'seed-all failed', details: e.message });
+  }
+});
+
+app.post('/api/admin/seed-professions', requireAdmin, async (req, res) => {
+  try {
+    // Keep professions seed lightweight; ensureTables already created table
+    res.json({ status: 'success', message: 'Professions seed endpoint reached.' });
+  } catch (e) {
+    res.status(500).json({ error: 'seed-professions failed', details: e.message });
+  }
 });
 
 // ===== STARTUP =====
