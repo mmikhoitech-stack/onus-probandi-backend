@@ -1517,6 +1517,7 @@ app.get('/api/onus/search', async (req, res) => {
     res.json({ status: 'success', count: results.length, results });
   } catch (e) { res.status(500).json({ error: 'search failed', details: e.message }); }
 });
+
 app.get('/api/onus/library', async (req, res) => {
   try {
     const { data, error } = await supabase.from('judgments').select('id, case_name, citation, court, year, status, authority_level, source_type, created_at').neq('source_type', 'chunk').order('created_at', { ascending: false }).limit(200);
@@ -1524,6 +1525,7 @@ app.get('/api/onus/library', async (req, res) => {
     res.json({ status: 'success', library: data || [] });
   } catch (e) { res.status(500).json({ error: 'library failed', details: e.message }); }
 });
+
 app.get('/api/onus/library-cases', async (req, res) => {
   try {
     const { limit = 200 } = req.query;
@@ -1542,6 +1544,7 @@ app.post('/api/onus/multi-draft', upload.array('documents', 10), async (req, res
     res.json({ status: 'success', draft, text: draft });
   } catch (e) { res.status(500).json({ error: 'multi-draft failed', details: e.message }); }
 });
+
 app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
   try {
     const notes = req.body.notes || 'No specific notes provided.'; let referenceText = '', draftText = '';
@@ -1554,19 +1557,86 @@ app.post('/api/onus/multi-cojudge', uploadFields, async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'multi-cojudge failed', details: e.message }); }
 });
 
+// ===== AUTH & UNIVERSAL PASSWORD RESET =====
+const FRONTEND_URL = process.env.FRONTEND_URL || 'https://onusprobandi.guru';
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body || {};
+    if (!email) return res.status(400).json({ error: 'Email required' });
+    const redirectTo = `${FRONTEND_URL}/reset-password`;
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) return res.status(400).json({ error: error.message });
+    res.json({
+      status: 'success',
+      message: 'If an account exists for this email, a password reset link has been sent.',
+      redirect_to: redirectTo
+    });
+  } catch (e) {
+    res.status(500).json({ error: 'forgot-password failed', details: e.message });
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const { access_token, new_password } = req.body || {};
+    if (!access_token || !new_password) {
+      return res.status(400).json({ error: 'access_token and new_password required' });
+    }
+    if (String(new_password).length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    }
+    const { data: userData, error: userErr } = await supabase.auth.getUser(access_token);
+    if (userErr || !userData?.user) {
+      return res.status(401).json({ error: 'Invalid or expired recovery token' });
+    }
+    const { data, error } = await supabase.auth.admin.updateUserById(userData.user.id, {
+      password: new_password
+    });
+    if (error) return res.status(400).json({ error: error.message });
+    res.json({ status: 'success', message: 'Password updated successfully', user_id: userData.user.id });
+  } catch (e) {
+    res.status(500).json({ error: 'reset-password failed', details: e.message });
+  }
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  try {
+    const auth = req.headers.authorization || '';
+    const token = auth.replace('Bearer ', '').trim();
+    if (!token) return res.status(401).json({ error: 'Unauthorized' });
+    const { data: { user }, error } = await supabase.auth.getUser(token);
+    if (error || !user) return res.status(401).json({ error: 'Unauthorized' });
+    res.json({
+      status: 'success',
+      user: {
+        id: user.id,
+        email: user.email,
+        role: user.app_metadata?.role || user.user_metadata?.role || 'user'
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ error: 'me failed', details: e.message });
+  }
+});
+
 // ===== ADMIN ROUTES =====
 app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
   try {
-    const [usersRes, auditsRes, mattersRes, agentsRes, draftsRes, queueRes] = await Promise.all([
+    const [usersRes, auditsRes, mattersRes, agentsRes, draftsRes, queueRes, rsiAgentsRes] = await Promise.all([
       supabase.from('users').select('id', { count: 'exact', head: true }),
       supabase.from('user_audits').select('id', { count: 'exact', head: true }),
       supabase.from('matters').select('id', { count: 'exact', head: true }),
       supabase.from('agents').select('id', { count: 'exact', head: true }),
       supabase.from('matter_drafts').select('id', { count: 'exact', head: true }),
-      supabase.from('rsi_ingest_queue').select('id', { count: 'exact', head: true })
+      supabase.from('rsi_ingest_queue').select('id', { count: 'exact', head: true }),
+      supabase.from('rsi_agents').select('id', { count: 'exact', head: true })
     ]);
     res.json({
       status: 'success',
+      service: 'onus-probandi-backend',
+      version: '3.1.4',
+      uptime_seconds: Math.floor(process.uptime()),
       metrics: {
         users: usersRes.count || 0,
         audits: auditsRes.count || 0,
@@ -1574,6 +1644,7 @@ app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
         agents: agentsRes.count || 0,
         drafts: draftsRes.count || 0,
         rsi_ingest_queue: queueRes.count || 0,
+        rsi_agents: rsiAgentsRes.count || 0,
         timestamp: new Date().toISOString()
       }
     });
@@ -1589,6 +1660,21 @@ app.get('/api/admin/users', requireAdmin, async (req, res) => {
     res.json({ status: 'success', count: (data || []).length, users: data || [] });
   } catch (e) {
     res.status(500).json({ error: 'admin users failed', details: e.message });
+  }
+});
+
+app.post('/api/admin/users/:id/password', requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { password } = req.body || {};
+    if (!id || !password || String(password).length < 8) {
+      return res.status(400).json({ error: 'Valid user id and password (min 8 chars) required' });
+    }
+    const { data, error } = await supabase.auth.admin.updateUserById(id, { password });
+    if (error) return res.status(400).json({ error: error.message });
+    res.json({ status: 'success', message: 'Password updated for user', user_id: data?.user?.id || id });
+  } catch (e) {
+    res.status(500).json({ error: 'admin password update failed', details: e.message });
   }
 });
 
@@ -1699,7 +1785,6 @@ app.post('/api/admin/seed-all', requireAdmin, async (req, res) => {
 
 app.post('/api/admin/seed-professions', requireAdmin, async (req, res) => {
   try {
-    // Keep professions seed lightweight; ensureTables already created table
     res.json({ status: 'success', message: 'Professions seed endpoint reached.' });
   } catch (e) {
     res.status(500).json({ error: 'seed-professions failed', details: e.message });
