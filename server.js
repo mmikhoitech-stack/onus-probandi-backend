@@ -298,8 +298,7 @@ const requireTrial = async (req, res, next) => {
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
   } catch (e) { next(); }
-};
-// ===== STRICT COMPLIANCE =====
+};// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
@@ -415,6 +414,7 @@ function inferTemplateFromInstruction(txt) {
 
 // Resolve the "instruction text" from any of the alias keys the frontend sends.
 // Frontend panels send: instructions, text, draft_text, judgment_text, brief, facts, transcript.
+// FIX: also accept `content`, `document`, `document_text`, `case_facts`, `case_facts_text`.
 function resolveInstructionText(opts) {
   const b = opts || {};
   return String(
@@ -426,8 +426,76 @@ function resolveInstructionText(opts) {
     b.judgment_text ||
     b.brief ||
     b.facts ||
+    b.case_facts ||
+    b.case_facts_text ||
+    b.document ||
+    b.document_text ||
+    b.content ||
     ''
   );
+}
+
+// FIX: dedicated resolver for verify-draft. Backend was returning {"error":"draft required"}
+// because the frontend posts the instructions/case-facts text under a key other than `draft`.
+// This accepts every plausible key and returns "" only when nothing usable is present.
+function resolveDraftForVerify(body) {
+  const b = body || {};
+  const candidates = [
+    b.draft,
+    b.draft_text,
+    b.document,
+    b.document_text,
+    b.content,
+    b.text,
+    b.instructions,
+    b.case_facts,
+    b.case_facts_text,
+    b.facts,
+    b.brief,
+    b.transcript,
+    b.judgment_text
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) return c;
+  }
+  return '';
+}
+
+// FIX: template resolver for verify-draft — frontend may omit it or send under another key.
+function resolveTemplateForVerify(body) {
+  const b = body || {};
+  const explicit = b.template || b.template_name || b.templateName || b.document_type || b.type;
+  if (typeof explicit === 'string' && explicit.trim()) return explicit;
+  const inferred = inferTemplateFromInstruction(resolveDraftForVerify(b));
+  return inferred || 'Legal Document';
+}
+
+// FIX: one-call helper the route handler can use. Returns a ready response object.
+function verifyDraftPayload(body) {
+  const draft = resolveDraftForVerify(body);
+  if (!draft) {
+    return {
+      statusCode: 400,
+      payload: {
+        error: 'draft required',
+        received_keys: Object.keys(body || {}),
+        hint: 'Send the draft text under one of: draft, draft_text, document, document_text, content, text, instructions, case_facts, facts, brief, transcript'
+      }
+    };
+  }
+  const template = resolveTemplateForVerify(body);
+  const compliance = validateStrictCompliance(template, draft);
+  const citations = [...new Set((draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  return {
+    statusCode: 200,
+    payload: {
+      status: 'success',
+      template,
+      compliance,
+      citations_found: citations.length,
+      draft_preview: draft.slice(0, 200)
+    }
+  };
 }
 
 async function generateStrictSADraft(opts) {
