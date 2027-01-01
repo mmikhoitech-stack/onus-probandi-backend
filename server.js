@@ -1597,24 +1597,45 @@ app.get('/api/auth/me', async (req, res) => {
     res.status(500).json({ error: 'me failed', details: e.message });
   }
 });
-
 // ===== ADMIN ROUTES =====
+app.get('/api/admin/health', requireAdmin, async (req, res) => {
+  try {
+    let dbOk = false;
+    if (supabase) {
+      const { error } = await supabase.from('rsi_agents').select('id').limit(1);
+      dbOk = !error;
+    }
+    res.json({
+      status: dbOk ? 'ok' : 'degraded',
+      db: dbOk ? 'connected' : 'error',
+      admin_authenticated: true,
+      timestamp: new Date().toISOString()
+    });
+  } catch (e) {
+    res.status(500).json({ status: 'error', details: e.message });
+  }
+});
+
 app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
   try {
-    const [usersRes, auditsRes, mattersRes, agentsRes, draftsRes, queueRes, rsiAgentsRes] = await Promise.all([
+    const [usersRes, auditsRes, mattersRes, agentsRes, draftsRes, queueRes, rsiAgentsRes, bodiesRes, anchorsRes] = await Promise.all([
       supabase.from('users').select('id', { count: 'exact', head: true }),
       supabase.from('user_audits').select('id', { count: 'exact', head: true }),
       supabase.from('matters').select('id', { count: 'exact', head: true }),
       supabase.from('agents').select('id', { count: 'exact', head: true }),
       supabase.from('matter_drafts').select('id', { count: 'exact', head: true }),
       supabase.from('rsi_ingest_queue').select('id', { count: 'exact', head: true }),
-      supabase.from('rsi_agents').select('id', { count: 'exact', head: true })
+      supabase.from('rsi_agents').select('id', { count: 'exact', head: true }),
+      supabase.from('judgment_bodies').select('id', { count: 'exact', head: true }),
+      supabase.from('judgment_anchors').select('id', { count: 'exact', head: true })
     ]);
     res.json({
       status: 'success',
       service: 'onus-probandi-backend',
       version: '3.1.4',
       uptime_seconds: Math.floor(process.uptime()),
+      memory_mb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+      node_version: process.version,
       metrics: {
         users: usersRes.count || 0,
         audits: auditsRes.count || 0,
@@ -1623,6 +1644,8 @@ app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
         drafts: draftsRes.count || 0,
         rsi_ingest_queue: queueRes.count || 0,
         rsi_agents: rsiAgentsRes.count || 0,
+        judgment_bodies: bodiesRes.count || 0,
+        judgment_anchors: anchorsRes.count || 0,
         timestamp: new Date().toISOString()
       }
     });
@@ -1660,7 +1683,7 @@ app.get('/api/admin/audit-logs', requireAdmin, async (req, res) => {
   try {
     const { data, error } = await supabase.from('matter_audit_log').select('*').order('created_at', { ascending: false }).limit(200);
     if (error) throw error;
-    res.json({ status: 'success', logs: data || [] });
+    res.json({ status: 'success', count: (data || []).length, logs: data || [] });
   } catch (e) {
     res.status(500).json({ error: 'admin audit logs failed', details: e.message });
   }
@@ -1670,7 +1693,7 @@ app.get('/api/admin/dev-records', requireAdmin, async (req, res) => {
   try {
     const { data, error } = await supabase.from('dev_records').select('*').order('created_at', { ascending: false }).limit(200);
     if (error) throw error;
-    res.json({ status: 'success', records: data || [] });
+    res.json({ status: 'success', count: (data || []).length, records: data || [] });
   } catch (e) {
     res.status(500).json({ error: 'admin dev records failed', details: e.message });
   }
@@ -1696,6 +1719,7 @@ app.get('/api/admin/saflii-sources', requireAdmin, async (req, res) => {
   }
 });
 
+// Ingestion logs + alias for frontend mismatch
 app.get('/api/admin/ingest/logs', requireAdmin, async (req, res) => {
   try {
     const { data, error } = await supabase.from('rsi_ingest_queue').select('*').order('created_at', { ascending: false }).limit(200);
@@ -1703,6 +1727,16 @@ app.get('/api/admin/ingest/logs', requireAdmin, async (req, res) => {
     res.json({ status: 'success', count: (data || []).length, logs: data || [] });
   } catch (e) {
     res.status(500).json({ error: 'ingest logs failed', details: e.message });
+  }
+});
+
+app.get('/api/admin/ingestion/logs', requireAdmin, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('rsi_ingest_queue').select('*').order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.json({ status: 'success', count: (data || []).length, logs: data || [] });
+  } catch (e) {
+    res.status(500).json({ error: 'ingestion logs failed', details: e.message });
   }
 });
 
@@ -1750,6 +1784,7 @@ app.get('/api/admin/command-center', requireAdmin, async (req, res) => {
 
 app.post('/api/admin/seed-all', requireAdmin, async (req, res) => {
   try {
+    await ensureTables();
     await seedWessels();
     await seedWesselsAnchors();
     await seedDeviation();
