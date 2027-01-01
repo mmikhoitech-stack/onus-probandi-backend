@@ -111,7 +111,6 @@ async function ensureTables() {
   ];
   for (const sql of ddl) { try { await supabase.rpc('exec_sql', { sql }); } catch (e) {} }
 }
-
 // ===== HELPERS =====
 const callDeepSeek = async (systemPrompt, userPrompt) => {
   const response = await fetch('https://api.deepseek.com/chat/completions', {
@@ -224,6 +223,7 @@ async function queueRsiIngestFact(fact, reqUser, matterId) {
   } catch (e) {}
   return gate;
 }
+
 // ===== AUTH =====
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -297,7 +297,10 @@ const requireTrial = async (req, res, next) => {
     if (!user) return res.status(401).json({ error: 'User not found' });
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
-  } catch (e) { next(); }// ===== STRICT COMPLIANCE =====
+  } catch (e) { next(); }
+};
+
+// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
