@@ -336,9 +336,9 @@ function validateStrictCompliance(templateName, draft) {
 
   const hasTitle =
     /(?:^|\n)\s*(?:\*\*)?(?:IN THE|FOUNDING AFFIDAVIT|NOTICE OF MOTION|SUMMONS|PARTICULARS OF CLAIM|HEADS OF ARGUMENT|PLEA|EXCEPTION|AFFIDAVIT)/i.test(rawDraft);
-
   const SYNONYMS = {
     title: ['title', 'affidavit', 'notice of motion', 'summons', 'particulars of claim', 'heads of argument', 'plea', 'exception', 'in the high court', 'in the magistrates'],
+    deponent: ['deponent', 'the undersigned', 'i, the undersigned', 'i the undersigned'],
     authority: ['authority', 'authorised', 'authorized', 'duly authorised', 'duly authorized'],
     prayer: ['prayer', 'prays', 'wherefore', 'be pleased to grant', 'relief sought'],
     relief: ['relief', 'prays', 'wherefore', 'grant an order'],
