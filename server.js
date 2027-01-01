@@ -298,8 +298,7 @@ const requireTrial = async (req, res, next) => {
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
   } catch (e) { next(); }
-};
-// ===== STRICT COMPLIANCE =====
+};// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
@@ -317,6 +316,7 @@ const STRICT_COMPLIANCE_RULES = {
   'Application for Leave to Appeal': { rules: ['s 17 Superior Courts Act'], must_include: ['court', 'case number', 'affidavit', 'grounds', 'prospects'], forbidden: ['LPC-compliant claim'] },
   'Warrant of Execution': { rules: ['MC Rule 36', 'HC Rule 45'], must_include: ['court', 'case number', 'judgment', 'amount', 'prayer'], forbidden: ['LPC-compliant claim'] }
 };
+
 function validateStrictCompliance(templateName, draft) {
   const r = STRICT_COMPLIANCE_RULES[templateName] || { must_include: ['court', 'case number', 'parties', 'prayer'], forbidden: ['LPC-compliant claim'] };
   const text = String(draft || '').toLowerCase();
@@ -326,6 +326,7 @@ function validateStrictCompliance(templateName, draft) {
   const passed = missing.length === 0 && forbidden.length === 0;
   return { template: templateName, passed, missing, forbidden, citations_found: citations.length, rules: r.rules || [], compliance_certificate: passed ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() } : { certificate_id: null, status: 'WITHHELD', issued_at: null } };
 }
+
 function inferTemplateFromInstruction(txt) {
   const s = String(txt || '').toLowerCase();
   if (/default\s+summons/.test(s)) return 'Default Summons (Money)';
@@ -345,16 +346,35 @@ function inferTemplateFromInstruction(txt) {
   if (/exception/.test(s)) return 'Exception';
   return 'Legal Document';
 }
+
+// Resolve the "instruction text" from any of the alias keys the frontend sends.
+// Frontend panels send: instructions, text, draft_text, judgment_text, brief, facts, transcript.
+function resolveInstructionText(opts) {
+  const b = opts || {};
+  return String(
+    b.transcript ||
+    b.instructions ||
+    b.draft ||
+    b.draft_text ||
+    b.text ||
+    b.judgment_text ||
+    b.brief ||
+    b.facts ||
+    ''
+  );
+}
+
 async function generateStrictSADraft(opts) {
-  const templateName = opts.template || inferTemplateFromInstruction(opts.transcript) || 'Legal Document';
+  const transcriptText = resolveInstructionText(opts);
+  const templateName = opts.template || inferTemplateFromInstruction(transcriptText) || 'Legal Document';
   const rule = STRICT_COMPLIANCE_RULES[templateName];
   const rulesText = rule ? `RULES: ${rule.rules.join('; ')}. MUST INCLUDE: ${rule.must_include.join(', ')}. FORBIDDEN: ${rule.forbidden.join(', ')}.` : '';
   const sys = `You are a South African legal drafter. Draft a ${templateName} in STRICT SA legal compliance. ${rulesText} Correct headings, numbered paragraphs, parties, case number, dies, relief, costs. Do NOT claim LPC accreditation. Output full document only.`;
-  const usr = `INSTRUCTION: ${opts.transcript || ''}\nTEMPLATE: ${templateName}\nCOURT: ${opts.court || ''}\nDIVISION: ${opts.division || ''}\nCASE NUMBER: ${opts.case_number || ''}\nPARTIES: ${opts.parties || ''}\nRELIEF: ${opts.relief || ''}\nFACTS: ${opts.facts || ''}`;
+  const usr = `INSTRUCTION: ${transcriptText}\nTEMPLATE: ${templateName}\nCOURT: ${opts.court || ''}\nDIVISION: ${opts.division || ''}\nCASE NUMBER: ${opts.case_number || ''}\nPARTIES: ${opts.parties || ''}\nRELIEF: ${opts.relief || ''}\nFACTS: ${opts.facts || transcriptText}`;
   const draft = await callDeepSeek(sys, usr);
   let draftId = null;
   if (opts.matter_id && supabase) {
-    try { const { data } = await supabase.from('matter_drafts').insert([{ matter_id: opts.matter_id, title: templateName, content: draft, instruction_used: opts.transcript || templateName }]).select().single(); if (data) draftId = data.id; } catch (e) {}
+    try { const { data } = await supabase.from('matter_drafts').insert([{ matter_id: opts.matter_id, title: templateName, content: draft, instruction_used: transcriptText || templateName }]).select().single(); if (data) draftId = data.id; } catch (e) {}
   }
   const compliance = validateStrictCompliance(templateName, draft);
   const cites = [...new Set((String(draft).match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
