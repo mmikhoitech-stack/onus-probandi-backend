@@ -137,7 +137,6 @@ const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g,
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 const normaliseCitation = (s) => String(s || '').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, ' ').trim();
 const parseJsonLoose = (raw) => { try { return JSON.parse(String(raw).replace(/```json/gi, '').replace(/```/g, '').trim()); } catch { return { raw, parse_error: true }; } };
-
 // ===== RSI HELPERS =====
 const RSI_VALID_BINDING = ['historical', 'full_authority', 'proposed'];
 const RSI_VALID_LICENCE = ['public_domain', 'licensed', 'restricted', 'unknown', 'open_access', 'open_web'];
@@ -207,7 +206,9 @@ async function queueRsiIngestFact(fact, reqUser, matterId) {
     }]);
   } catch (e) {}
   return gate;
-}// ===== AUTH =====
+}
+
+// ===== AUTH =====
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
@@ -262,6 +263,8 @@ const requireTrial = async (req, res, next) => {
     next();
   } catch (e) { next(); }
 };
+
+// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
