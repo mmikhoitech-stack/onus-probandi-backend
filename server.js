@@ -260,7 +260,6 @@ const requireTrial = async (req, res, next) => {
     next();
   } catch (e) { next(); }
 };
-
 // ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
@@ -413,20 +412,35 @@ function resolveTemplateForVerify(body) {
   return inferred || 'Legal Document';
 }
 
-// FIX: Async verifyDraftPayload — auto-generates a strict SA draft if the frontend
-// only sent instructions/case_facts instead of a pre-generated draft.
+// FIX: Detect short instruction prompts OR drafts missing SA pleading structure,
+// and generate a full strict-compliant SA draft before validating.
 async function verifyDraftPayload(body) {
   const b = body || {};
-  let draft = resolveDraftForVerify(b);
   const template = resolveTemplateForVerify(b);
+  const rawText = resolveDraftForVerify(b) || resolveInstructionText(b);
 
-  // Detect when the payload only contains instruction text (no actual draft)
-  const sentOnlyInstructions = !b.draft && !b.draft_text && !b.document && !b.document_text &&
-    !!(b.instructions || b.case_facts || b.case_facts_text);
+  if (!rawText || !rawText.trim()) {
+    return {
+      statusCode: 400,
+      payload: {
+        error: 'draft required',
+        received_keys: Object.keys(b),
+        hint: 'Send text under draft, instructions, case_facts, text, or document'
+      }
+    };
+  }
 
-  if (!draft || sentOnlyInstructions) {
+  // Heuristic: does the text already look like a real SA pleading?
+  // A real pleading has: multiple numbered paragraphs, party headings, prayer/wherefore.
+  const looksLikeRealPleading =
+    /(?:^|\n)\s*(?:\*\*)?\d{1,3}(?:\*\*)?\s*[.)]/.test(rawText) &&
+    /(?:wherefore|prayer|prays|be pleased to grant)/i.test(rawText) &&
+    rawText.length >= 1500;
+
+  let draft = rawText;
+  if (!looksLikeRealPleading) {
     const out = await generateStrictSADraft({
-      transcript: resolveInstructionText(b),
+      transcript: rawText,
       template,
       court: b.court,
       division: b.division,
@@ -439,19 +453,9 @@ async function verifyDraftPayload(body) {
     draft = out.draft;
   }
 
-  if (!draft || !draft.trim()) {
-    return {
-      statusCode: 400,
-      payload: {
-        error: 'draft required',
-        received_keys: Object.keys(b),
-        hint: 'Send the draft text under one of: draft, draft_text, document, document_text, content, text, instructions, case_facts, facts, brief, transcript'
-      }
-    };
-  }
-
   const compliance = validateStrictCompliance(template, draft);
   const citations = [...new Set((draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+
   return {
     statusCode: 200,
     payload: {
@@ -460,7 +464,8 @@ async function verifyDraftPayload(body) {
       compliance,
       citations_found: citations.length,
       draft_preview: draft.slice(0, 200),
-      draft
+      draft,
+      auto_generated: !looksLikeRealPleading
     }
   };
 }
