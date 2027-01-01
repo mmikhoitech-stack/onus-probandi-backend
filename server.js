@@ -296,7 +296,7 @@ const requireTrial = async (req, res, next) => {
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
   } catch (e) { next(); }
-};// ===== STRICT COMPLIANCE =====
+// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
@@ -335,6 +335,14 @@ function validateStrictCompliance(templateName, draft) {
   const hasTitle =
     /(?:^|\n)\s*(?:\*\*)?(?:IN THE|FOUNDING AFFIDAVIT|NOTICE OF MOTION|SUMMONS|PARTICULARS OF CLAIM|HEADS OF ARGUMENT|PLEA|EXCEPTION|AFFIDAVIT)/i.test(rawDraft);
 
+  // FIX: satisfy "amount" via Rand currency notation (R100,000 / R 100 000.00) or "sum of"
+  const hasAmount =
+    /\bR\s?\d[\d\s,]*(?:\.\d{2})?\b/.test(rawDraft) ||
+    /\bsum\s+of\b/i.test(rawDraft) ||
+    /\bamount\s+of\b/i.test(rawDraft) ||
+    /\bdamages\b/i.test(rawDraft) ||
+    /\bclaim(?:ed)?\s+for\b/i.test(rawDraft);
+
   const SYNONYMS = {
     title: ['title', 'affidavit', 'notice of motion', 'summons', 'particulars of claim', 'heads of argument', 'plea', 'exception', 'in the high court', 'in the magistrates'],
     deponent: ['deponent', 'the undersigned', 'i, the undersigned', 'i the undersigned'],
@@ -347,8 +355,49 @@ function validateStrictCompliance(templateName, draft) {
     costs: ['costs', 'cost order'],
     'case number': ['case no', 'case number', 'case no.'],
     'notice of motion': ['notice of motion', 'notice of application'],
-    affidavit: ['affidavit', 'founding affidavit']
+    affidavit: ['affidavit', 'founding affidavit'],
+    amount: ['amount', 'sum of', 'rand', 'r100', 'r1', 'payment of', 'claim for']
   };
+
+  const satisfies = (key) => {
+    const k = key.toLowerCase();
+    if (text.includes(k)) return true;
+    if (k === 'paragraphs' && hasNumberedParagraphs) return true;
+    if (k === 'annexures' && hasAnnexureRef) return true;
+    if (k === 'title' && hasTitle) return true;
+    if (k === 'amount' && hasAmount) return true;
+    const syns = SYNONYMS[k];
+    if (syns && syns.some(s => text.includes(s))) return true;
+    return false;
+  };
+
+  const missing = (r.must_include || []).filter(k => !satisfies(k));
+  const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
+
+  const ANNEXURE_REQUIRED_TEMPLATES = new Set([
+    'Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception',
+    'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal',
+    'Application for Leave to Appeal', 'Warrant of Execution', 'Particulars of Claim'
+  ]);
+
+  if (ANNEXURE_REQUIRED_TEMPLATES.has(templateName) && !hasAnnexureRef) {
+    if (!missing.includes('annexures')) missing.push('annexures');
+  }
+
+  const citations = [...new Set((rawDraft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const passed = missing.length === 0 && forbidden.length === 0;
+  return {
+    template: templateName,
+    passed,
+    missing,
+    forbidden,
+    citations_found: citations.length,
+    rules: r.rules || [],
+    compliance_certificate: passed
+      ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() }
+      : { certificate_id: null, status: 'WITHHELD', issued_at: null }
+  };
+}
 
   const satisfies = (key) => {
     const k = key.toLowerCase();
