@@ -222,9 +222,7 @@ async function queueRsiIngestFact(fact, reqUser, matterId) {
     }]);
   } catch (e) {}
   return gate;
-}
-
-// ===== AUTH =====
+}// ===== AUTH =====
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
@@ -298,7 +296,9 @@ const requireTrial = async (req, res, next) => {
     if (user.plan === 'trial' && new Date(user.trial_expires_at) < new Date()) return res.status(402).json({ error: 'Trial expired. Upgrade to continue.' });
     next();
   } catch (e) { next(); }
-};// ===== STRICT COMPLIANCE =====
+};
+
+// ===== STRICT COMPLIANCE =====
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
@@ -322,23 +322,18 @@ function validateStrictCompliance(templateName, draft) {
   const text = String(draft || '').toLowerCase();
   const rawDraft = String(draft || '');
 
-  // Numbered paragraphs satisfy the "paragraphs" token even if the word itself
-  // is not in the draft (drafts use "1.", "**1.**", "¶1", "[1]", "1.1" instead).
   const hasNumberedParagraphs =
     /(?:^|\n)\s*(?:\*\*)?(?:\d{1,3})(?:\*\*)?\s*[.)]/.test(rawDraft) ||
     /¶\s*\d+/.test(rawDraft) ||
     /(?:^|\n)\s*\[\d{1,3}\]\s+/.test(rawDraft) ||
     /(?:^|\n)\s*\d{1,3}\.\d{1,2}\s+/.test(rawDraft);
 
-  // Standard SA annexure references: "annexed hereto marked 'A'", "Annexure A",
-  // "annexure 'A'", "Annexures", "Annexure list", "annexed hereto", "Annexed hereto and marked".
   const hasAnnexureRef =
     /\bannex(?:ure|ed|ex)\b/i.test(rawDraft) ||
     /\bannexed\s+hereto\b/i.test(rawDraft) ||
     /\bannexure\s*["'A-Za-z0-9]/i.test(rawDraft) ||
     /marked\s*["']?[A-Z]["']?/i.test(rawDraft);
 
-  // Synonyms — a token like "prayer" is satisfied if the draft uses "prays"/"wherefore".
   const SYNONYMS = {
     authority: ['authority', 'authorised', 'authorized', 'duly authorised', 'duly authorized'],
     prayer: ['prayer', 'prays', 'wherefore', 'be pleased to grant', 'relief sought'],
@@ -365,8 +360,6 @@ function validateStrictCompliance(templateName, draft) {
   const missing = (r.must_include || []).filter(k => !satisfies(k));
   const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
 
-  // SA hard check for litigious templates — require at least one annexure reference
-  // in the draft. Annexures are non-negotiable in SA litigation.
   const ANNEXURE_REQUIRED_TEMPLATES = new Set([
     'Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception',
     'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal',
@@ -412,9 +405,6 @@ function inferTemplateFromInstruction(txt) {
   return 'Legal Document';
 }
 
-// Resolve the "instruction text" from any of the alias keys the frontend sends.
-// Frontend panels send: instructions, text, draft_text, judgment_text, brief, facts, transcript.
-// FIX: also accept `content`, `document`, `document_text`, `case_facts`, `case_facts_text`.
 function resolveInstructionText(opts) {
   const b = opts || {};
   return String(
@@ -435,9 +425,6 @@ function resolveInstructionText(opts) {
   );
 }
 
-// FIX: dedicated resolver for verify-draft. Backend was returning {"error":"draft required"}
-// because the frontend posts the instructions/case-facts text under a key other than `draft`.
-// This accepts every plausible key and returns "" only when nothing usable is present.
 function resolveDraftForVerify(body) {
   const b = body || {};
   const candidates = [
@@ -461,7 +448,6 @@ function resolveDraftForVerify(body) {
   return '';
 }
 
-// FIX: template resolver for verify-draft — frontend may omit it or send under another key.
 function resolveTemplateForVerify(body) {
   const b = body || {};
   const explicit = b.template || b.template_name || b.templateName || b.document_type || b.type;
@@ -470,7 +456,6 @@ function resolveTemplateForVerify(body) {
   return inferred || 'Legal Document';
 }
 
-// FIX: one-call helper the route handler can use. Returns a ready response object.
 function verifyDraftPayload(body) {
   const draft = resolveDraftForVerify(body);
   if (!draft) {
@@ -497,6 +482,18 @@ function verifyDraftPayload(body) {
     }
   };
 }
+
+// ============================================================
+// FIX: Register the verify-draft route RIGHT HERE, using
+// resolveDraftForVerify — so it cannot be shadowed by an old
+// duplicate handler elsewhere in server.js.
+// If you find another `app.post('/api/onus/verify-draft'`
+// elsewhere, DELETE it.
+// ============================================================
+app.post('/api/onus/verify-draft', (req, res) => {
+  const result = verifyDraftPayload(req.body);
+  return res.status(result.statusCode).json(result.payload);
+});
 
 async function generateStrictSADraft(opts) {
   const transcriptText = resolveInstructionText(opts);
