@@ -771,17 +771,24 @@ async function seedRsiWave1() {
   await seedRsiAgents();
   await seedRsiSources();
 }
-
 // ===== 11-JUDGE GATE =====
 const JUDGE_MANDATES = [
-  { id: 1, mandate: 'Citation & Existence' }, { id: 2, mandate: 'Paragraph & Quotation' }, { id: 3, mandate: 'Test Application' },
-  { id: 4, mandate: 'Authority & Hierarchy' }, { id: 5, mandate: 'Adverse Authority' }, { id: 6, mandate: 'Procedural & Condonation' },
-  { id: 7, mandate: 'Constitutional Apex (s2/s39(2)/s36)' }, { id: 8, mandate: 'Delict/Causation & Remedy' },
-  { id: 9, mandate: 'Language & Meaning (11 official SA languages)' }, { id: 10, mandate: 'Adversarial / Red-team' }, { id: 11, mandate: 'Certificate' }
+  { id: 1, mandate: 'Citation & Existence' },
+  { id: 2, mandate: 'Paragraph & Quotation' },
+  { id: 3, mandate: 'Test Application' },
+  { id: 4, mandate: 'Authority & Hierarchy' },
+  { id: 5, mandate: 'Adverse Authority' },
+  { id: 6, mandate: 'Procedural & Condonation' },
+  { id: 7, mandate: 'Constitutional Apex (s2/s39(2)/s36)' },
+  { id: 8, mandate: 'Delict/Causation & Remedy' },
+  { id: 9, mandate: 'Language & Meaning (11 official SA languages)' },
+  { id: 10, mandate: 'Adversarial / Red-team' },
+  { id: 11, mandate: 'Certificate' }
 ];
 
 function evaluateJudge(judge, auditResult, citationText) {
-  const id = judge.id, mandate = judge.mandate; const checks = auditResult.checks || {};
+  const id = judge.id, mandate = judge.mandate;
+  const checks = auditResult.checks || {};
   const paragraphs = checks.paragraph_checks || auditResult.paragraph_checks || [];
   const quotes = checks.quotation_checks || auditResult.quotation_checks || [];
   const tests = checks.test_checks || auditResult.test_checks || [];
@@ -789,33 +796,75 @@ function evaluateJudge(judge, auditResult, citationText) {
   const overturn = (r, a) => ({ judge_id: id, mandate, verdict: 'OVERTURN', reason: r, anchor: a || '' });
   const confirm = (r, a) => ({ judge_id: id, mandate, verdict: 'CONFIRM', reason: r, anchor: a || '' });
 
-  const citationVerified = String(auditResult.status || '').toUpperCase() === 'VERIFIED' && Number(auditResult.internal_library?.matches || 0) > 0;
-  if (!citationVerified) return overturn('Hard precondition failed: citation not verified in primary-source library. All judges fail closed.', 'citation-existence-precondition');
+  const citationVerified =
+    String(auditResult.status || '').toUpperCase() === 'VERIFIED' &&
+    Number(auditResult.internal_library?.matches || 0) > 0;
 
-  if (id === 1) return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText);
+  if (!citationVerified) {
+    return overturn(
+      'Hard precondition failed: citation not verified in primary-source library. All judges fail closed.',
+      'citation-existence-precondition'
+    );
+  }
+
+  if (id === 1) {
+    return confirm('Citation matched against internal library.', auditResult.internal_library?.record_id || citationText);
+  }
+
   if (id === 2) {
-    const pFound = paragraphs.filter(p => p.status === 'found').length, qMatched = quotes.filter(q => q.status === 'matched').length;
+    const pFound = paragraphs.filter(p => p.status === 'found').length;
+    const qMatched = quotes.filter(q => q.status === 'matched').length;
     if (!paragraphs.length && !quotes.length) return overturn('No paragraph or quotation evidence provided.', '');
     if (paragraphs.length && pFound < paragraphs.length) return overturn(`Only ${pFound}/${paragraphs.length} paragraphs found.`, '');
     if (quotes.length && qMatched < quotes.length) return overturn(`Only ${qMatched}/${quotes.length} quotations matched.`, '');
-    const firstP = paragraphs[0]?.paragraph ?? 1, lastP = paragraphs[paragraphs.length - 1]?.paragraph ?? firstP;
+    const firstP = paragraphs[0]?.paragraph ?? 1;
+    const lastP = paragraphs[paragraphs.length - 1]?.paragraph ?? firstP;
     return confirm(`${pFound}/${paragraphs.length} paragraphs, ${qMatched}/${quotes.length} quotes.`, `¶[${firstP}–${lastP}]`);
   }
+
   if (id === 3) {
     const assessed = tests.filter(t => t.status === 'assessed' || t.status === 'matched').length;
     if (!tests.length) return overturn('No Test Instrument entries provided.', '');
     if (assessed < tests.length) return overturn(`Only ${assessed}/${tests.length} tests assessed.`, '');
     const firstAnchor = tests[0]?.anchor_paragraph;
-    const a = Array.isArray(firstAnchor) ? `¶[${firstAnchor.join(',')}]` : (firstAnchor ? `¶[${firstAnchor}]` : 'Test Instrument');
+    const a = Array.isArray(firstAnchor)
+      ? `¶[${firstAnchor.join(',')}]`
+      : (firstAnchor ? `¶[${firstAnchor}]` : 'Test Instrument');
     return confirm(`${assessed}/${tests.length} tests assessed.`, a);
   }
-  if (id === 4) return (!auditResult.authority_level || auditResult.authority_level === 'UNCLASSIFIED') ? overturn('Authority level unclassified.', '') : confirm(`Authority level: ${auditResult.authority_level}.`, auditResult.authority_level);
-  if (id === 5) {
-    if (auditResult.overruled) return overturn(`Overruled by ${auditResult.overruling_authority || 'higher authority'} ${auditResult.overruling_citation || ''}. ${auditResult.overruling_ground || ''}`.trim(), auditResult.overruling_citation || 'deviation');
-    return flags.find(f => /adverse/i.test(f)) ? overturn('Adverse authority not addressed.', 'flags') : confirm('No unaddressed adverse authority flagged.', 'flags');
+
+  if (id === 4) {
+    return (!auditResult.authority_level || auditResult.authority_level === 'UNCLASSIFIED')
+      ? overturn('Authority level unclassified.', '')
+      : confirm(`Authority level: ${auditResult.authority_level}.`, auditResult.authority_level);
   }
-  if (id === 6) { const proc = flags.find(f => /procedure|condonation|service|dies|enrol/i.test(f)); return proc ? overturn(`Procedural/condonation issue flagged: ${proc}`, 'flags') : confirm('No procedural or condonation defect flagged.', 'scope'); }
-  if (id === 7) { const con = flags.find(f => /constitution|s2|s39|s36|bill of rights/i.test(f)); return con ? overturn(`Constitutional issue flagged: ${con}`, 'flags') : confirm('No constitutional inconsistency flagged.', 'scope'); }
+
+  if (id === 5) {
+    if (auditResult.overruled) {
+      return overturn(
+        `Overruled by ${auditResult.overruling_authority || 'higher authority'} ${auditResult.overruling_citation || ''}. ${auditResult.overruling_ground || ''}`.trim(),
+        auditResult.overruling_citation || 'deviation'
+      );
+    }
+    return flags.find(f => /adverse/i.test(f))
+      ? overturn('Adverse authority not addressed.', 'flags')
+      : confirm('No unaddressed adverse authority flagged.', 'flags');
+  }
+
+  if (id === 6) {
+    const proc = flags.find(f => /procedure|condonation|service|dies|enrol/i.test(f));
+    return proc
+      ? overturn(`Procedural/condonation issue flagged: ${proc}`, 'flags')
+      : confirm('No procedural or condonation defect flagged.', 'scope');
+  }
+
+  if (id === 7) {
+    const con = flags.find(f => /constitution|s2|s39|s36|bill of rights/i.test(f));
+    return con
+      ? overturn(`Constitutional issue flagged: ${con}`, 'flags')
+      : confirm('No constitutional inconsistency flagged.', 'scope');
+  }
+
   if (id === 8) {
     const recordId = auditResult.internal_library?.record_id || auditResult.record_id;
     if (recordId === WESSELS_RECORD_ID) {
@@ -823,13 +872,23 @@ function evaluateJudge(judge, auditResult, citationText) {
       const p68text = cleanText(p68?.text || auditResult.paragraph_68_text || '');
       const hasDismissed = p68text.includes('The application is dismissed');
       const hasNoCosts = p68text.includes('No order as to costs');
-      return (hasDismissed && hasNoCosts) ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]') : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
+      return (hasDismissed && hasNoCosts)
+        ? confirm('¶68 confirms dismissal with no order as to costs.', '¶[68]')
+        : overturn('Paragraph 68 does not verify the required order: "The application is dismissed. No order as to costs."', '¶[68]');
     }
     return confirm('Remedy/cause of action review completed (no Wessels-specific rule).', 'remedy');
   }
+
   if (id === 9) return confirm(`Language preserved (${auditResult.language || 'en'}).`, auditResult.language || 'en');
-  if (id === 10) return (!paragraphs.length && !quotes.length && !tests.length) ? overturn('No anchored evidence; adversarial check failed.', '') : confirm('Anchored evidence present; no hallucination bait detected.', 'checks');
+
+  if (id === 10) {
+    return (!paragraphs.length && !quotes.length && !tests.length)
+      ? overturn('No anchored evidence; adversarial check failed.', '')
+      : confirm('Anchored evidence present; no hallucination bait detected.', 'checks');
+  }
+
   if (id === 11) return confirm('Aggregate certificate judge.', 'hash-chain');
+
   return overturn('Judge has no evaluation rule.', '');
 }
 
@@ -841,7 +900,9 @@ async function addJudgesGate(auditResult, citationText) {
   const certJudge = judges.find(j => j.judge_id === 11);
   if (certJudge) {
     certJudge.verdict = overturns.length === 0 ? 'CONFIRM' : 'OVERTURN';
-    certJudge.reason = overturns.length === 0 ? 'All judges confirmed; certificate issued and pre-print actions approved.' : `Certificate withheld because judge(s) ${overturns.map(j => j.judge_id).join(', ')} returned OVERTURN.`;
+    certJudge.reason = overturns.length === 0
+      ? 'All judges confirmed; certificate issued and pre-print actions approved.'
+      : `Certificate withheld because judge(s) ${overturns.map(j => j.judge_id).join(', ')} returned OVERTURN.`;
     certJudge.anchor = overturns[0]?.anchor || 'hash-chain';
   }
   return { ...auditResult, judges, pre_print_status, certificate };
@@ -852,7 +913,13 @@ const canonicaliseCitation = (raw) => {
   const year = m?.[1] || (raw || '').match(/\d{4}/)?.[0] || null;
   const court_code = m?.[2] || null;
   const number = m?.[3] || null;
-  return { raw, year, court_code, number, canonical: `${year || ''} ${court_code || ''} ${number || ''}`.trim() };
+  return {
+    raw,
+    year,
+    court_code,
+    number,
+    canonical: `${year || ''} ${court_code || ''} ${number || ''}`.trim()
+  };
 };
 
 // ===== ROOT + HEALTH =====
