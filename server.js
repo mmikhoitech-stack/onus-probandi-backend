@@ -334,7 +334,11 @@ function validateStrictCompliance(templateName, draft) {
     /\bannexure\s*["'A-Za-z0-9]/i.test(rawDraft) ||
     /marked\s*["']?[A-Z]["']?/i.test(rawDraft);
 
+  const hasTitle =
+    /(?:^|\n)\s*(?:\*\*)?(?:IN THE|FOUNDING AFFIDAVIT|NOTICE OF MOTION|SUMMONS|PARTICULARS OF CLAIM|HEADS OF ARGUMENT|PLEA|EXCEPTION|AFFIDAVIT)/i.test(rawDraft);
+
   const SYNONYMS = {
+    title: ['title', 'affidavit', 'notice of motion', 'summons', 'particulars of claim', 'heads of argument', 'plea', 'exception', 'in the high court', 'in the magistrates'],
     authority: ['authority', 'authorised', 'authorized', 'duly authorised', 'duly authorized'],
     prayer: ['prayer', 'prays', 'wherefore', 'be pleased to grant', 'relief sought'],
     relief: ['relief', 'prays', 'wherefore', 'grant an order'],
@@ -352,6 +356,7 @@ function validateStrictCompliance(templateName, draft) {
     if (text.includes(k)) return true;
     if (k === 'paragraphs' && hasNumberedParagraphs) return true;
     if (k === 'annexures' && hasAnnexureRef) return true;
+    if (k === 'title' && hasTitle) return true;
     const syns = SYNONYMS[k];
     if (syns && syns.some(s => text.includes(s))) return true;
     return false;
@@ -384,7 +389,6 @@ function validateStrictCompliance(templateName, draft) {
       : { certificate_id: null, status: 'WITHHELD', issued_at: null }
   };
 }
-
 function inferTemplateFromInstruction(txt) {
   const s = String(txt || '').toLowerCase();
   if (/default\s+summons/.test(s)) return 'Default Summons (Money)';
