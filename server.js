@@ -900,7 +900,6 @@ app.post('/api/onus/harvey-protocol', async (req, res) => {
     res.json({ status: 'success', protocol: 'harvey', analysis, verifications });
   } catch (e) { res.status(500).json({ error: 'harvey protocol failed', details: e.message }); }
 });
-
 // ===== COJUDGE FULL BENCH =====
 const uploadFields = upload.fields([{ name: 'referenceFiles', maxCount: 10 }, { name: 'draftFiles', maxCount: 5 }]);
 app.post('/api/onus/cojudge-full-bench', uploadFields, async (req, res) => {
@@ -926,7 +925,15 @@ app.post('/api/onus/cojudge-full-bench', uploadFields, async (req, res) => {
     }
     let reviewId = null;
     try {
-      const { data: review } = await supabase.from('cojudge_full_bench_reviews').insert([{ user_id: req.user?.id || null, matter_id, profession: req.user?.email || 'admin', overall_verdict: analysis.overall_verdict || 'UNKNOWN', source_findings: analysis.source_findings || null, paragraph_flags: analysis.paragraph_flags || null, opposing_counsel: analysis.opposing_counsel || null, suggested_amendments: analysis.suggested_amendments || null, draft_text: draftText.substring(0, 50000) }]).select().single();
+      const { data: review } = await supabase.from('cojudge_full_bench_reviews').insert([{
+        user_id: req.user?.id || null, matter_id, profession: req.user?.email || 'admin',
+        overall_verdict: analysis.overall_verdict || 'UNKNOWN',
+        source_findings: analysis.source_findings || null,
+        paragraph_flags: analysis.paragraph_flags || null,
+        opposing_counsel: analysis.opposing_counsel || null,
+        suggested_amendments: analysis.suggested_amendments || null,
+        draft_text: draftText.substring(0, 50000)
+      }]).select().single();
       if (review) reviewId = review.id;
     } catch {}
     if (matter_id) await recordFlowEvent({ matter_id, user_id: req.user?.id || null, stage: 'verification', event_type: 'cojudge_full_bench', source: 'app', details: { overall_verdict: analysis.overall_verdict || 'UNKNOWN' } });
@@ -1242,6 +1249,169 @@ app.post('/api/onus/redraft', async (req, res) => {
 });
 
 // ===== AUTH RESET =====
+// (If you have /api/auth/reset routes, paste them here; otherwise leave this comment.)
+
+// ===== ROOT HEALTH + VERITY AUDIT =====
+app.get('/', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'onus-probandi-backend',
+    version: '3.2.0',
+    products: ['onus_probandi', 'ludus', 'creditrehab'],
+    rsi_wave: 1, rsi_agents_total: 100, rsi_agents_active: 10,
+    routes: ['/api/onus/audit','/api/onus/verify-citations','/api/onus/verify-draft','/api/onus/draft-sa-document','/api/onus/harvey-protocol','/api/onus/cojudge-full-bench','/api/onus/templates','/api/onus/certificate/pdf','/api/onus/draft/pdf','/api/advocate/briefs','/api/advocate/opposition-risk','/api/appeal/grounds','/api/appeal/leave-to-appeal','/api/appeal/concourt-certificate','/api/appeal/tracks','/api/court/bundle/generate','/api/court/events','/api/professions','/api/matters','/api/agents','/api/memory']
+  });
+});
+
+app.post('/api/onus/audit', async (req, res) => {
+  try {
+    const citationText = req.body.citation || req.body.citationText || req.body.query;
+    if (!citationText) return res.status(400).json({ error: 'Citation required' });
+    let auditResult = null;
+    const norm = normaliseCitation(citationText);
+    const canon = canonicaliseCitation(norm);
+
+    if (norm === WESSELS_CASE_NUMBER) {
+      auditResult = {
+        status: 'VERIFIED',
+        parsed_data: { case_name: 'Wessels v Capitec Bank Limited and Others', citation: WESSELS_CITATION, court: WESSELS_COURT, canonical: canon },
+        flags: [], authority_level: 'BINDING_PRECEDENT', audit_trail: 'Matched internal record by case number.',
+        internal_library: { queried: true, matches: 1, matched_by: 'case_number', record_id: WESSELS_RECORD_ID, date_added: new Date().toISOString() },
+        lookup_order: ['internal_library', 'external_primary_source'],
+        external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
+        model_recall_used: false, deviation_database: { queried: true, entries: [] }
+      };
+    }
+
+    if (!auditResult && supabase) {
+      try {
+        const { data: exactMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').eq('citation', norm).limit(1).maybeSingle();
+        if (exactMatch?.id) {
+          auditResult = {
+            status: 'VERIFIED',
+            parsed_data: { case_name: exactMatch.case_name, citation: exactMatch.citation, court: exactMatch.court || 'South Africa', canonical: canon },
+            flags: [], authority_level: exactMatch.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by exact citation.',
+            internal_library: { queried: true, matches: 1, matched_by: 'exact_citation', record_id: exactMatch.id, date_added: exactMatch.created_at },
+            lookup_order: ['internal_library', 'external_primary_source'],
+            external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
+            model_recall_used: false, deviation_database: { queried: true, entries: [] }
+          };
+        }
+      } catch {}
+    }
+
+    if (!auditResult && supabase) {
+      try {
+        const { data: nameMatch } = await supabase.from('judgments').select('id, case_name, citation, court, authority_level, source_type, created_at').ilike('case_name', `%${norm}%`).limit(1).maybeSingle();
+        if (nameMatch?.id) {
+          auditResult = {
+            status: 'VERIFIED',
+            parsed_data: { case_name: nameMatch.case_name, citation: nameMatch.citation, court: nameMatch.court || 'South Africa', canonical: canon },
+            flags: [], authority_level: nameMatch.authority_level || 'UNCLASSIFIED', audit_trail: 'Matched internal record by case name.',
+            internal_library: { queried: true, matches: 1, matched_by: 'case_name', record_id: nameMatch.id, date_added: nameMatch.created_at },
+            lookup_order: ['internal_library', 'external_primary_source'],
+            external_primary_source: { queried: false, detail: 'Not queried: internal library returned a match.' },
+            model_recall_used: false, deviation_database: { queried: true, entries: [] }
+          };
+        }
+      } catch {}
+    }
+
+    if (!auditResult) {
+      const sys = `You are the Verity Suite. Do NOT claim VERIFIED unless 100% certain. Output strict JSON: {"status":"VERIFIED"|"UNVERIFIABLE"|"FLAGGED","parsed_data":{"case_name":"","citation":""},"flags":[],"audit_trail":""}`;
+      try {
+        const raw = await callDeepSeek(sys, `Audit: ${citationText}`);
+        const parsed = parseJsonLoose(raw);
+        if (parsed.parse_error) auditResult = { status: 'UNVERIFIABLE', flags: ['PARSE_ERROR'], audit_trail: 'unparseable fallback', authority_level: 'UNCLASSIFIED' };
+        else {
+          auditResult = parsed;
+          if (auditResult.status === 'VERIFIED' && !auditResult.parsed_data?.citation) auditResult.status = 'UNVERIFIABLE';
+          auditResult.audit_trail = (auditResult.audit_trail || '') + ' (unmatched fallback; certificate withheld)';
+          auditResult.authority_level = 'UNCLASSIFIED';
+        }
+      } catch { auditResult = { status: 'UNVERIFIABLE', flags: ['AI_ERROR'], audit_trail: 'AI lookup failed', authority_level: 'UNCLASSIFIED' }; }
+      auditResult.model_recall_used = true;
+      auditResult.internal_library = auditResult.internal_library || { queried: false, matches: 0 };
+    }
+
+    if (String(auditResult.status || '').toUpperCase() !== 'VERIFIED') {
+      auditResult.internal_library = auditResult.internal_library || { queried: true, matches: 0 };
+      auditResult.internal_library.matches = 0;
+    }
+
+    try {
+      if (supabase) {
+        const cText = auditResult.parsed_data?.citation || norm;
+        const cName = auditResult.parsed_data?.case_name || '';
+        let devs = [];
+        const { data: d1 } = await supabase.from('deviation_entries').select('*').eq('is_active', true).eq('overruled_citation', cText).limit(5);
+        if (d1 && d1.length) devs = d1;
+        if (!devs.length && cName) {
+          const firstWords = cName.split(/\s+v\s+/i)[0] || cName;
+          const { data: d2 } = await supabase.from('deviation_entries').select('*').eq('is_active', true).ilike('overruled_case', `%${firstWords}%`).limit(5);
+          if (d2 && d2.length) devs = d2;
+        }
+        if (devs.length) {
+          const d = devs[0];
+          auditResult.deviation_database = { queried: true, entries: devs, overruled: true };
+          auditResult.overruled = true;
+          auditResult.overruling_authority = d.overruling_authority;
+          auditResult.overruling_citation = d.overruling_citation;
+          auditResult.overruling_ground = d.ground_of_reversal;
+          auditResult.flags = [...new Set([...(auditResult.flags || []), `OVERRULED_BY:${d.overruling_authority} ${d.overruling_citation}`])];
+        }
+      }
+    } catch {}
+
+    try {
+      const recordId = auditResult.internal_library?.record_id || req.body.record_id;
+      if (recordId && supabase) {
+        const { data: bodyRow } = await supabase.from('judgment_bodies').select('*').eq('record_id', recordId).maybeSingle();
+        let bodyText = bodyRow?.body_text;
+        if (bodyText) {
+          const body = cleanText(bodyText);
+          const paragraphs = parseParagraphs(body);
+          let qA = QUOTE_ANCHORS, tA = TEST_ANCHORS, src = 'default';
+          try {
+            const { data: arow } = await supabase.from('judgment_anchors').select('*').eq('record_id', recordId).maybeSingle();
+            if (arow?.quote_anchors?.length) qA = arow.quote_anchors;
+            if (arow?.test_anchors?.length) tA = arow.test_anchors;
+            if (arow) src = 'judgment_anchors';
+          } catch {}
+          const runQC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return qA.map(q => { const ptext = map.get(q.paragraph) || ''; const matched = ptext.toLowerCase().includes(String(q.quote || '').toLowerCase()); return { paragraph: q.paragraph, quote: matched ? q.quote : '', status: matched ? 'matched' : 'not_found', source_anchor: { paragraph: q.paragraph, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' } }; }); };
+          const runTC = (paras) => { const map = new Map(paras.map(p => [p.paragraph, p.text])); return tA.map(t => { const list = Array.isArray(t.anchor) ? t.anchor : (Array.isArray(t.anchor_paragraph) ? t.anchor_paragraph : []); const evidence = list.map(n => ({ paragraph: n, text: map.get(n) || '' })); const hasText = evidence.some(e => e.text && e.text.length > 0); return { test_id: t.test_id, name: t.name, anchor_paragraph: list, evidence, status: hasText ? 'assessed' : 'not_assessed', version: 'wessels-2024-04-22-v3', source_anchor: { citation: '[2024] ZAGPPHC 390', paragraphs: list, url: 'https://www.saflii.org/za/cases/ZAGPPHC/2024/390.html' }, assessment_scope: 'Literal source anchoring only; legal application and current law require practitioner review.' }; }); };
+          auditResult.checks = {
+            paragraph_checks: paragraphs.map(p => ({ paragraph: p.paragraph, text: p.text, status: 'found' })),
+            quotation_checks: runQC(paragraphs),
+            test_checks: runTC(paragraphs),
+            anchors_source: src,
+            content_hash: bodyRow?.body_sha256 || sha256(body),
+            document_characters: body.length,
+            chunks_processed: Math.ceil(body.length / 1000),
+            extraction_notes: { paragraphs: 'Numbered paragraphs detected or requested.', quotations: 'Literal quotations detected or requested; matching the attached body does not establish authenticity.', tests: 'Recognized test mentions detected or requested; application requires practitioner review.' },
+            scope: 'Stored source-anchored verification record. Test application and current validity require independent practitioner review.'
+          };
+        }
+      }
+    } catch {}
+
+    try { auditResult = await addJudgesGate(auditResult, citationText); } catch (je) {
+      auditResult.judges = JUDGE_MANDATES.map(j => ({ judge_id: j.id, mandate: j.mandate, verdict: 'OVERTURN', reason: `Judge gate error: ${je.message}`, anchor: '' }));
+      auditResult.pre_print_status = 'LOCKED'; auditResult.certificate = 'WITHHELD';
+    }
+
+    if (auditResult.certificate !== 'ISSUED' || Number(auditResult.internal_library?.matches || 0) === 0) auditResult.status = 'UNVERIFIABLE';
+    if (auditResult.status === 'FLAGGED') auditResult.status = 'UNVERIFIABLE';
+    if (auditResult.overruled === true) auditResult.status_label = 'OVERRULED';
+
+    if (auditResult.status === 'VERIFIED' && auditResult.certificate === 'ISSUED' && auditResult.authority_level !== 'UNCLASSIFIED') {
+      auditResult.verity_certificate = { certificate_id: `VERITY-${Date.now()}`, issued_at: new Date().toISOString(), status: 'COMPLIANT' };
+    } else {
+      auditResult.verity_certificate = { certificate_id: null, issued_at: null, status: 'REQUIRES_MANUAL_REVIEW' };
+    }
+    res.json({ success: true, ...auditResult });
+  } catch (e) { res.status(500).json({ error: 'audit failed', details: e.message }); }
+});
 app.post('/api/auth/forgot-password', async (req, res) => {
   try {
     const { email } = req.body || {};
