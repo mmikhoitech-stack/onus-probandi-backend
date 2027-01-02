@@ -434,7 +434,6 @@ const RSI_DOMAINS = [
   { domain: 'Patent law', count: 2 }, { domain: "Children's Law", count: 1 }, { domain: 'POCA (chapter 5)', count: 1 },
   { domain: 'Public Service Act s17(3)(a)(i) and (b)', count: 1 }
 ];
-
 const RSI_TEMPORAL_ERAS = [
   { era_code: 'ROMAN_DUTCH', era_name: 'Roman-Dutch', year_from: 1652, year_to: 1799, binding_status: 'historical', notes: 'Historical authority only — binding only where received into SA law' },
   { era_code: 'BRITISH_COLONIAL', era_name: 'British Colonial', year_from: 1800, year_to: 1909, binding_status: 'historical', notes: 'Colonial reception — binding only where surviving' },
@@ -571,45 +570,7 @@ async function seedRsiAgents() { if (!supabase) return; try { for (const a of RS
 async function seedRsiSources() { if (!supabase) return; try { for (const s of RSI_SOURCES) await supabase.from('rsi_sources').upsert([s], { onConflict: 'source_name' }); console.log('Seeded rsi_sources:', RSI_SOURCES.length); } catch (e) { console.error('seedRsiSources:', e.message); } }
 async function seedRsiWave1() { await seedTemporalAuthority(); await seedRsiAgents(); await seedRsiSources(); }
 
-// ===== PROFESSIONS / TOOLS OF TRADE =====
-const PROFESSION_TOOLS_MAP = {
-  attorney: [
-    { slug: 'draft-summons-default', name: 'Default Summons (Money)', endpoint: '/api/onus/draft-sa-document', template: 'Default Summons (Money)' },
-    { slug: 'draft-summons-simple', name: 'Simple Summons', endpoint: '/api/onus/draft-sa-document', template: 'Simple Summons' },
-    { slug: 'draft-particulars', name: 'Particulars of Claim', endpoint: '/api/onus/draft-sa-document', template: 'Particulars of Claim' },
-    { slug: 'draft-notice-defend', name: 'Notice of Intention to Defend', endpoint: '/api/onus/draft-sa-document', template: 'Notice of Intention to Defend' },
-    { slug: 'draft-founding-affidavit', name: 'Founding Affidavit', endpoint: '/api/onus/draft-sa-document', template: 'Founding Affidavit' },
-    { slug: 'draft-notice-motion', name: 'Notice of Motion', endpoint: '/api/onus/draft-sa-document', template: 'Notice of Motion' },
-    { slug: 'draft-plea', name: 'Plea', endpoint: '/api/onus/draft-sa-document', template: 'Plea' },
-    { slug: 'draft-exception', name: 'Exception', endpoint: '/api/onus/draft-sa-document', template: 'Exception' },
-    { slug: 'draft-heads', name: 'Heads of Argument', endpoint: '/api/onus/draft-sa-document', template: 'Heads of Argument' },
-    { slug: 'draft-rule43', name: 'Rule 43 Application', endpoint: '/api/onus/draft-sa-document', template: 'Rule 43 Application' },
-    { slug: 'draft-rescission', name: 'Rescission Application (Rule 42)', endpoint: '/api/onus/draft-sa-document', template: 'Rescission Application (Rule 42)' },
-    { slug: 'draft-notice-appeal', name: 'Notice of Appeal', endpoint: '/api/onus/draft-sa-document', template: 'Notice of Appeal' },
-    { slug: 'draft-leave-appeal', name: 'Application for Leave to Appeal', endpoint: '/api/onus/draft-sa-document', template: 'Application for Leave to Appeal' },
-    { slug: 'draft-warrant-exec', name: 'Warrant of Execution', endpoint: '/api/onus/draft-sa-document', template: 'Warrant of Execution' },
-    { slug: 'verify-draft', name: 'Verify Draft', endpoint: '/api/onus/verify-draft' },
-    { slug: 'verify-citations', name: 'Verify Citations', endpoint: '/api/onus/verify-citations' },
-    { slug: 'audit-citation', name: '11-Judge Citation Audit', endpoint: '/api/onus/audit' },
-    { slug: 'harvey-protocol', name: 'Harvey Protocol Review', endpoint: '/api/onus/harvey-protocol' },
-    { slug: 'cojudge-bench', name: 'Full Bench Review', endpoint: '/api/onus/cojudge-full-bench' },
-    { slug: 'redline', name: 'Redline Compare', endpoint: '/api/onus/redline' },
-    { slug: 'certificate-pdf', name: 'Download Verity Certificate PDF', endpoint: '/api/onus/certificate/pdf' },
-    { slug: 'draft-pdf', name: 'Download Draft PDF', endpoint: '/api/onus/draft/pdf' }
-  ],
-  advocate: [
-    { slug: 'heads-of-argument', name: 'Heads of Argument', endpoint: '/api/onus/draft-sa-document', template: 'Heads of Argument' },
-    { slug: 'opinion', name: 'Legal Opinion', endpoint: '/api/onus/draft-sa-document', template: 'Legal Opinion' },
-    { slug: 'verify-draft', name: 'Verify Draft', endpoint: '/api/onus/verify-draft' },
-    { slug: 'audit-citation', name: '11-Judge Citation Audit', endpoint: '/api/onus/audit' },
-    { slug: 'cojudge-bench', name: 'Full Bench Review', endpoint: '/api/onus/cojudge-full-bench' }
-  ],
-  judge: [
-    { slug: 'bench-memo', name: 'Bench Memo', endpoint: '/api/onus/draft-sa-document', template: 'Heads of Argument' },
-    { slug: 'judgment-draft', name: 'Draft Judgment', endpoint: '/api/judges/draft-judgment' },
-    { slug: 'judicial-errors', name: 'Judicial Error Register', endpoint: '/api/court/judges-errors' },
-    { slug: 'audit-citation', name: 'Citation Audit', endpoint: '/api/onus/audit' }
-  ],// ===== RSI HELPERS (restored) =====
+// ===== RSI HELPERS (ONE copy only) =====
 const RSI_VALID_BINDING = ['historical', 'full_authority', 'proposed'];
 const RSI_VALID_LICENCE = ['public_domain', 'licensed', 'restricted', 'unknown', 'open_access', 'open_web'];
 
@@ -680,7 +641,7 @@ async function queueRsiIngestFact(fact, reqUser, matterId) {
   return gate;
 }
 
-// ===== PROFESSIONS + TOOLS OF TRADE =====
+// ===== PROFESSIONS / TOOLS OF TRADE (ONE copy only) =====
 const PROFESSION_TOOLS_MAP = {
   attorney: [
     { slug: 'draft-summons-default', name: 'Default Summons (Money)', endpoint: '/api/onus/draft-sa-document', template: 'Default Summons (Money)' },
