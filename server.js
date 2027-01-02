@@ -43,6 +43,8 @@ const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPE
 const ADMIN_SECRET = process.env.ADMIN_SECRET || null;
 const RENDER_URL = process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com';
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://onusprobandi.guru';
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+
 // ===== TAXONOMY / TABLES =====
 async function ensureTables() {
   if (!supabase) return;
@@ -139,8 +141,8 @@ const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g,
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 const normaliseCitation = (s) => String(s || '').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, ' ').trim();
 const parseJsonLoose = (raw) => { try { return JSON.parse(String(raw).replace(/```json/gi, '').replace(/```/g, '').trim()); } catch { return { raw, parse_error: true }; } };
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
+// ===== AUTH =====
 const requireAuth = async (req, res, next) => {
   try {
     const secret = String(req.headers['x-admin-secret'] || '').trim();
@@ -178,6 +180,148 @@ const requireTrial = async (req, res, next) => {
 };
 
 // ===== STRICT COMPLIANCE =====
+const STRICT_COMPLIANCE_RULES = {
+  'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
+  'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
+  'Combined Summons': { rules: ['Rule 19', 'Rule 18'], must_include: ['court', 'case number', 'parties', 'particulars', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Particulars of Claim': { rules: ['Rule 18'], must_include: ['parties', 'material facts', 'relief', 'costs'], forbidden: ['LPC-compliant claim'] },
+  'Notice of Intention to Defend': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'address'], forbidden: ['LPC-compliant claim'] },
+  'Founding Affidavit': { rules: ['Rule 6(1)(a)', 'Commissioner block'], must_include: ['title', 'deponent', 'authority', 'paragraphs', 'annexures', 'prayer', 'commissioner'], forbidden: ['LPC-compliant claim'] },
+  'Notice of Motion': { rules: ['Rule 6(1)(a)'], must_include: ['court', 'case number', 'parties', 'notice', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Plea': { rules: ['Rule 22(1)'], must_include: ['paragraphs', 'admit', 'deny', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Exception': { rules: ['Rule 23(1)'], must_include: ['grounds', 'cause of action', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Heads of Argument': { rules: ['Practice Directive 1/2024'], must_include: ['heading', 'introduction', 'facts', 'authorities', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Rule 43 Application': { rules: ['Rule 43', 'Form 17'], must_include: ['court', 'case number', 'affidavit', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Rescission Application (Rule 42)': { rules: ['Rule 42', 'Rule 6(1)(a)'], must_include: ['court', 'case number', 'notice of motion', 'affidavit', 'prayer'], forbidden: ['LPC-compliant claim'] },
+  'Notice of Appeal': { rules: ['s 11 Superior Courts Act'], must_include: ['court', 'case number', 'notice', 'grounds'], forbidden: ['LPC-compliant claim'] },
+  'Application for Leave to Appeal': { rules: ['s 17 Superior Courts Act'], must_include: ['court', 'case number', 'affidavit', 'grounds', 'prospects'], forbidden: ['LPC-compliant claim'] },
+  'Warrant of Execution': { rules: ['MC Rule 36', 'HC Rule 45'], must_include: ['court', 'case number', 'judgment', 'amount', 'prayer'], forbidden: ['LPC-compliant claim'] }
+};
+
+function validateStrictCompliance(templateName, draft) {
+  const r = STRICT_COMPLIANCE_RULES[templateName] || { must_include: ['court', 'case number', 'parties', 'prayer'], forbidden: ['LPC-compliant claim'] };
+  const text = String(draft || '').toLowerCase();
+  const rawDraft = String(draft || '');
+  const hasNumberedParagraphs = /(?:^|\n)\s*(?:\*\*)?(?:\d{1,3})(?:\*\*)?\s*[.)]/.test(rawDraft) || /¶\s*\d+/.test(rawDraft) || /(?:^|\n)\s*\[\d{1,3}\]\s+/.test(rawDraft) || /(?:^|\n)\s*\d{1,3}\.\d{1,2}\s+/.test(rawDraft);
+  const hasAnnexureRef = /\bannex(?:ure|ed|ex)\b/i.test(rawDraft) || /\bannexed\s+hereto\b/i.test(rawDraft) || /\bannexure\s*["'A-Za-z0-9]/i.test(rawDraft) || /marked\s*["']?[A-Z]["']?/i.test(rawDraft);
+  const hasTitle = /(?:^|\n)\s*(?:\*\*)?(?:IN THE|FOUNDING AFFIDAVIT|NOTICE OF MOTION|SUMMONS|PARTICULARS OF CLAIM|HEADS OF ARGUMENT|PLEA|EXCEPTION|AFFIDAVIT)/i.test(rawDraft);
+  const hasAmount = /\bR\s?\d[\d\s,]*(?:\.\d{2})?\b/.test(rawDraft) || /\bsum\s+of\b/i.test(rawDraft) || /\bamount\s+of\b/i.test(rawDraft) || /\bdamages\b/i.test(rawDraft) || /\bclaim(?:ed)?\s+for\b/i.test(rawDraft);
+  const SYNONYMS = {
+    title: ['title', 'affidavit', 'notice of motion', 'summons', 'particulars of claim', 'heads of argument', 'plea', 'exception', 'in the high court', 'in the magistrates'],
+    deponent: ['deponent', 'the undersigned', 'i, the undersigned', 'i the undersigned'],
+    authority: ['authority', 'authorised', 'authorized', 'duly authorised', 'duly authorized'],
+    prayer: ['prayer', 'prays', 'wherefore', 'be pleased to grant', 'relief sought'],
+    relief: ['relief', 'prays', 'wherefore', 'grant an order'],
+    annexures: ['annexure', 'annexures', 'annexed', 'annexed hereto', 'annexure list'],
+    commissioner: ['commissioner', 'commissioner of oaths'],
+    paragraphs: ['paragraph', 'numbered'],
+    costs: ['costs', 'cost order'],
+    'case number': ['case no', 'case number', 'case no.'],
+    'notice of motion': ['notice of motion', 'notice of application'],
+    affidavit: ['affidavit', 'founding affidavit'],
+    amount: ['amount', 'sum of', 'rand', 'r100', 'r1', 'payment of', 'claim for']
+  };
+  const satisfies = (key) => {
+    const k = key.toLowerCase();
+    if (text.includes(k)) return true;
+    if (k === 'paragraphs' && hasNumberedParagraphs) return true;
+    if (k === 'annexures' && hasAnnexureRef) return true;
+    if (k === 'title' && hasTitle) return true;
+    if (k === 'amount' && hasAmount) return true;
+    const syns = SYNONYMS[k];
+    if (syns && syns.some(s => text.includes(s))) return true;
+    return false;
+  };
+  const missing = (r.must_include || []).filter(k => !satisfies(k));
+  const forbidden = (r.forbidden || []).filter(f => text.includes(f.toLowerCase()));
+  const ANNEXURE_REQUIRED_TEMPLATES = new Set(['Founding Affidavit', 'Notice of Motion', 'Heads of Argument', 'Plea', 'Exception', 'Rule 43 Application', 'Rescission Application (Rule 42)', 'Notice of Appeal', 'Application for Leave to Appeal', 'Warrant of Execution', 'Particulars of Claim']);
+  if (ANNEXURE_REQUIRED_TEMPLATES.has(templateName) && !hasAnnexureRef) { if (!missing.includes('annexures')) missing.push('annexures'); }
+  const citations = [...new Set((rawDraft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const passed = missing.length === 0 && forbidden.length === 0;
+  return {
+    template: templateName, passed, missing, forbidden, citations_found: citations.length, rules: r.rules || [],
+    compliance_certificate: passed
+      ? { certificate_id: `COMPLIANCE-${Date.now()}`, status: 'ISSUED', issued_at: new Date().toISOString() }
+      : { certificate_id: null, status: 'WITHHELD', issued_at: null }
+  };
+}
+
+function inferTemplateFromInstruction(txt) {
+  const s = String(txt || '').toLowerCase();
+  if (/default\s+summons/.test(s)) return 'Default Summons (Money)';
+  if (/simple\s+summons/.test(s)) return 'Simple Summons';
+  if (/combined\s+summons/.test(s)) return 'Combined Summons';
+  if (/particulars?\s+of\s+claim/.test(s)) return 'Particulars of Claim';
+  if (/intention\s+to\s+defend/.test(s)) return 'Notice of Intention to Defend';
+  if (/founding\s+affidavit/.test(s)) return 'Founding Affidavit';
+  if (/notice\s+of\s+motion/.test(s)) return 'Notice of Motion';
+  if (/heads?\s+of\s+argument/.test(s)) return 'Heads of Argument';
+  if (/rule\s+43/.test(s)) return 'Rule 43 Application';
+  if (/rescission|rule\s+42/.test(s)) return 'Rescission Application (Rule 42)';
+  if (/leave\s+to\s+appeal/.test(s)) return 'Application for Leave to Appeal';
+  if (/notice\s+of\s+appeal/.test(s)) return 'Notice of Appeal';
+  if (/warrant\s+of\s+execution/.test(s)) return 'Warrant of Execution';
+  if (/plea/.test(s)) return 'Plea';
+  if (/exception/.test(s)) return 'Exception';
+  return 'Legal Document';
+}
+
+function resolveInstructionText(opts) {
+  const b = opts || {};
+  return String(b.transcript || b.instructions || b.draft || b.draft_text || b.text || b.judgment_text || b.brief || b.facts || b.case_facts || b.case_facts_text || b.document || b.document_text || b.content || '');
+}
+
+function resolveDraftForVerify(body) {
+  const b = body || {};
+  for (const k of ['draft','draft_text','document','document_text','content','text','instructions','case_facts','case_facts_text','facts','brief','transcript','judgment_text']) {
+    if (typeof b[k] === 'string' && b[k].trim().length > 0) return b[k];
+  }
+  return '';
+}
+
+function resolveTemplateForVerify(body) {
+  const b = body || {};
+  const explicit = b.template || b.template_name || b.templateName || b.document_type || b.type;
+  if (typeof explicit === 'string' && explicit.trim()) return explicit;
+  return inferTemplateFromInstruction(resolveDraftForVerify(body)) || 'Legal Document';
+}
+
+async function verifyDraftPayload(body) {
+  const b = body || {};
+  const template = resolveTemplateForVerify(b);
+  const rawText = resolveDraftForVerify(b) || resolveInstructionText(b);
+  if (!rawText || !rawText.trim()) return { statusCode: 400, payload: { error: 'draft required', received_keys: Object.keys(b), hint: 'Send text under draft, instructions, case_facts, text, or document' } };
+  const looksLikeRealPleading = /(?:^|\n)\s*(?:\*\*)?\d{1,3}(?:\*\*)?\s*[.)]/.test(rawText) && /(?:wherefore|prayer|prays|be pleased to grant)/i.test(rawText) && rawText.length >= 1500;
+  let draft = rawText;
+  if (!looksLikeRealPleading) {
+    const out = await generateStrictSADraft({ transcript: rawText, template, court: b.court, division: b.division, case_number: b.case_number, parties: b.parties, relief: b.relief, facts: b.facts, matter_id: b.matter_id });
+    draft = out.draft;
+  }
+  const compliance = validateStrictCompliance(template, draft);
+  const citations = [...new Set((draft.match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  return { statusCode: 200, payload: { status: 'success', template, compliance, citations_found: citations.length, draft_preview: draft.slice(0, 200), draft, auto_generated: !looksLikeRealPleading } };
+}
+
+async function generateStrictSADraft(opts) {
+  const transcriptText = resolveInstructionText(opts);
+  const templateName = opts.template || inferTemplateFromInstruction(transcriptText) || 'Legal Document';
+  const rule = STRICT_COMPLIANCE_RULES[templateName];
+  const rulesText = rule ? `RULES: ${rule.rules.join('; ')}. MUST INCLUDE: ${rule.must_include.join(', ')}. FORBIDDEN: ${rule.forbidden.join(', ')}.` : '';
+  const sys = `You are a South African legal drafter. Draft a ${templateName} in STRICT SA legal compliance. ${rulesText} Correct headings, numbered paragraphs, parties, case number, dies, relief, costs. Do NOT claim LPC accreditation. Output full document only.`;
+  const usr = `INSTRUCTION: ${transcriptText}\nTEMPLATE: ${templateName}\nCOURT: ${opts.court || ''}\nDIVISION: ${opts.division || ''}\nCASE NUMBER: ${opts.case_number || ''}\nPARTIES: ${opts.parties || ''}\nRELIEF: ${opts.relief || ''}\nFACTS: ${opts.facts || transcriptText}`;
+  const draft = await callDeepSeek(sys, usr);
+  let draftId = null;
+  if (opts.matter_id && supabase) {
+    try { const { data } = await supabase.from('matter_drafts').insert([{ matter_id: opts.matter_id, title: templateName, content: draft, instruction_used: transcriptText || templateName }]).select().single(); if (data) draftId = data.id; } catch {}
+  }
+  const compliance = validateStrictCompliance(templateName, draft);
+  const cites = [...new Set((String(draft).match(/\[\d{4}\]\s+Z[A-Z]{2,}[A-Z0-9]*\s+\d+/g) || []))];
+  const verifications = [];
+  for (const cite of cites) {
+    try { const r = await fetch(`${RENDER_URL}/api/onus/audit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citation: cite }) }); const j = await r.json(); verifications.push({ citation: cite, status: j.status, certificate: j.certificate, verity_certificate: j.verity_certificate || j.lpc_compliance, judges: `${(j.judges || []).filter(x => x.verdict === 'CONFIRM').length}/${(j.judges || []).length}` }); } catch {}
+  }
+  return { template: templateName, draft, draft_id: draftId, compliance, citations_found: cites.length, verifications };
+}
 const STRICT_COMPLIANCE_RULES = {
   'Default Summons (Money)': { rules: ['High Court Rule 19(1)', 'Rule 18 particulars', 'Rule 22 demand', 'MC Rule 12'], must_include: ['court', 'case number', 'plaintiff', 'defendant', 'notice', 'particulars', 'amount', 'costs'], forbidden: ['LPC-compliant claim', 'LPC certification'] },
   'Simple Summons': { rules: ['Rule 19', 'Rule 12'], must_include: ['court', 'case number', 'parties', 'notice', 'demand'], forbidden: ['LPC-compliant claim'] },
