@@ -43,7 +43,6 @@ const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPE
 const ADMIN_SECRET = process.env.ADMIN_SECRET || null;
 const RENDER_URL = process.env.RENDER_URL || 'https://onus-probandi-backend.onrender.com';
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://onusprobandi.guru';
-
 // ===== TAXONOMY / TABLES =====
 async function ensureTables() {
   if (!supabase) return;
@@ -70,6 +69,10 @@ async function ensureTables() {
     `create table if not exists deviation_entries (id uuid primary key default gen_random_uuid(), overruled_case text, overruled_citation text, overruling_authority text, overruling_citation text, ground_of_reversal text, jurisdiction text default 'ZA', effective_date date, is_active boolean default true, created_at timestamptz default now());`,
     `create table if not exists judgment_anchors (id uuid primary key default gen_random_uuid(), record_id text unique, quote_anchors jsonb, test_anchors jsonb, created_at timestamptz default now());`,
     `create table if not exists memory_vault (id uuid primary key default gen_random_uuid(), user_id uuid, matter_id uuid, memory_type text, content text, embedding jsonb, created_at timestamptz default now());`,
+    `alter table if exists memory_vault add column if not exists title text;`,
+    `alter table if exists memory_vault add column if not exists file_name text;`,
+    `alter table if exists memory_vault add column if not exists file_size int;`,
+    `alter table if exists memory_vault add column if not exists source text default 'manual';`,
     `create table if not exists rsi_proposals (id uuid primary key default gen_random_uuid(), user_id uuid, matter_id uuid, proposal_type text, content jsonb, status text default 'pending', approved_by uuid, created_at timestamptz default now());`,
     `create table if not exists rsi_overlays (id uuid primary key default gen_random_uuid(), proposal_id uuid, content jsonb, created_at timestamptz default now());`,
     `create table if not exists advocate_briefs (id uuid primary key default gen_random_uuid(), matter_id uuid, user_id uuid, brief_text text, bundle_ref text, status text default 'open', created_at timestamptz default now());`,
@@ -136,8 +139,6 @@ const cleanText = (s) => String(s || '').replace(/\uFFFD/g, '').replace(/\r\n/g,
 const sha256 = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 const normaliseCitation = (s) => String(s || '').replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, ' ').trim();
 const parseJsonLoose = (raw) => { try { return JSON.parse(String(raw).replace(/```json/gi, '').replace(/```/g, '').trim()); } catch { return { raw, parse_error: true }; } };
-
-// ===== AUTH =====
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'mmikhoitech@gmail.com,arthurn45@gmail.com').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
 const requireAuth = async (req, res, next) => {
